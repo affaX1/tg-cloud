@@ -1,6 +1,6 @@
 # tg-cloud
 
-An encrypted macOS disk whose files live in a private Telegram channel. Files are encrypted on the Mac and cut into 1 GB parts; a second Telegram account can hold a full copy. Built on [Teldrive](https://github.com/tgdrive/teldrive) and [rclone](https://github.com/tgdrive/rclone). The rest of this page and the program's messages are in Russian.
+An encrypted macOS disk whose files live in a private Telegram channel. Files are encrypted on the Mac and cut into 1 GB parts; a second Telegram account can hold a full copy. Built on [Teldrive](https://github.com/tgdrive/teldrive) and [rclone](https://github.com/tgdrive/rclone). The program speaks English; the rest of this page is in Russian.
 
 ---
 
@@ -37,7 +37,7 @@ mkdir -p bin && unzip -jo rclone-v1.76.1-darwin-arm64.zip '*/rclone' -d bin
 
 Появятся окна: `api_id`, `api_hash`, пароль диска и ключ, который нужно записать на бумагу. Затем откроется http://127.0.0.1:8791. Войди там в Telegram, и диск подключится сам.
 
-Чтобы добавить второй аккаунт, войди им на той же странице, потом на странице диска нажми «Подключить» и «Сохранить» (или `./disk close`, `./disk link`, `./disk copy`). Первый останется основным. Пока аккаунт один, второй копии нет.
+Чтобы добавить второй аккаунт, войди им на той же странице, потом на странице диска нажми Connect и Save Now (или `./disk close`, `./disk link`, `./disk copy`). Первый останется основным. Пока аккаунт один, второй копии нет.
 
 ## Каждый день
 
@@ -45,7 +45,7 @@ mkdir -p bin && unzip -jo rclone-v1.76.1-darwin-arm64.zip '*/rclone' -d bin
 ./disk web
 ```
 
-Откроется страница диска: список файлов, загрузка перетаскиванием, кнопки «Открыть» и «Закрыть», состояние копий. Она работает только на этом Маке и только по ссылке с ключом, которую даёт эта команда. Пароль страница не спрашивает: его вводят в окне macOS.
+Откроется страница диска: файлы и папки, категории (фото, видео, музыка, документы, архивы), поиск, просмотр, корзина, загрузка перетаскиванием и состояние копий. Она работает только на этом Маке и только по ссылке с ключом, которую даёт эта команда. Пароль страница не спрашивает: его вводят в окне macOS. Удалённое на странице лежит в её корзине, пока её не очистишь; удалённое в Finder в эту корзину не попадает.
 
 То же командами:
 

@@ -11,7 +11,7 @@
   ./disk web            open the disk's page in the browser
   ./disk restore FILE   restore the parts list from index-*.bin downloaded from a channel
 """
-import base64, datetime, gzip, hashlib, hmac, http.server, json, os, random, re, secrets
+import base64, datetime, gzip, hashlib, hmac, http.server, json, mimetypes, os, random, re, secrets
 import subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
@@ -29,7 +29,7 @@ WEB_PORT = int(os.environ.get("TGC_WEB_PORT", 8790))
 
 
 def die(text):
-    sys.exit("Ошибка: " + text)
+    sys.exit("Error: " + text)
 
 
 def run(*args, **kw):
@@ -54,10 +54,10 @@ def sql(text):
 def dialog(text, *options):
     """A macOS window. What is typed or shown there never reaches the terminal history."""
     done = run("osascript", "-e", "on run a", "-e", "tell current application to activate", "-e",
-               f'display dialog (item 1 of a) with title "Диск Telegram" {" ".join(options)}', "-e", "end run", text,
+               f'display dialog (item 1 of a) with title "Telegram Disk" {" ".join(options)}', "-e", "end run", text,
                check=False, capture_output=True, text=True)
     if done.returncode:
-        die("отменено." if "-128" in done.stderr else "окно не показалось: " + done.stderr.strip())
+        die("cancelled." if "-128" in done.stderr else "the window did not appear: " + done.stderr.strip())
     return done.stdout.rstrip("\n").partition("text returned:")[2]
 
 
@@ -85,7 +85,7 @@ def paper_key(text):
 
 
 def notify(text):
-    run("osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "Диск Telegram"',
+    run("osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "Telegram Disk"',
         "-e", "end run", text, check=False, capture_output=True)
 
 
@@ -114,37 +114,37 @@ def start_server():
             return
         except OSError:
             time.sleep(1)
-    die("Teldrive не запустился, смотри: docker compose -p tg-cloud logs teldrive")
+    die("Teldrive did not start, see: docker compose -p tg-cloud logs teldrive")
 
 
 # --- setup
 
 def init(*args):
     if ENV.exists():
-        die(f"уже настроено ({STATE}). Новые ключи сделали бы старые файлы нечитаемыми.")
+        die(f"already set up ({STATE}). New keys would make the old files unreadable.")
     if not Path(RCLONE).exists():
-        die("нет bin/rclone, как его поставить, написано в README.")
-    app_id = ask("Шаг 1 из 4. App api_id (число) со страницы my.telegram.org/apps:",
-                 valid=str.isdigit, error="Это должно быть число.")
-    app_hash = ask("Шаг 2 из 4. App api_hash (длинная строка) с той же страницы:",
-                   valid=re.compile(r"[0-9a-f]{32}").fullmatch, error="Нужны ровно 32 символа: цифры и буквы a-f.")
+        die("bin/rclone is missing, the README says how to get it.")
+    app_id = ask("Step 1 of 4. App api_id (a number) from my.telegram.org/apps:",
+                 valid=str.isdigit, error="It has to be a number.")
+    app_hash = ask("Step 2 of 4. App api_hash (the long line) from the same page:",
+                   valid=re.compile(r"[0-9a-f]{32}").fullmatch, error="It has exactly 32 characters: digits and letters a to f.")
     if "--recover" in args:
-        master = paper_key(ask("Ключ с бумаги:", valid=paper_key, error="В ключе ошибка, проверь по бумаге."))
+        master = paper_key(ask("The key from your paper:", valid=paper_key, error="The key has a mistake, check it against the paper."))
     else:
         master = secrets.token_bytes(32)
-    password = ask("Шаг 3 из 4. Придумай пароль диска, от 12 символов. Например, четыре случайных слова:", hidden=True,
-                   valid=lambda text: len(text) >= 12, error="Слишком короткий, нужно от 12 символов.")
-    ask("Тот же пароль ещё раз:", hidden=True, valid=lambda text: text == password, error="Не совпадает с первым.")
+    password = ask("Step 3 of 4. Choose a password for the disk, at least 12 characters. Four random words work well:", hidden=True,
+                   valid=lambda text: len(text) >= 12, error="Too short, use at least 12 characters.")
+    ask("The same password again:", hidden=True, valid=lambda text: text == password, error="It does not match the first one.")
 
     if "--recover" not in args:
         paper = base64.b32encode(master + hashlib.sha256(master).digest()[:3]).decode()
         groups = [paper[i:i + 4] for i in range(0, len(paper), 4)]
         lines = "\n".join(" ".join(groups[i:i + 7]) for i in range(0, len(groups), 7))
-        text = ("Шаг 4 из 4. Запиши этот ключ на бумагу. Если потеряешь и пароль, и ключ, файлы не вернёт никто.\n\n"
-                f"{lines}\n\nЗаписал? Введи последние 4 символа ключа:")
+        text = ("Step 4 of 4. Write this key down on paper. If you lose both the password and the key, nobody can bring the files back.\n\n"
+                f"{lines}\n\nWritten down? Type the last 4 characters of the key:")
         if TEST:
             print(lines, flush=True)
-        ask(text, valid=lambda answer: answer.upper() == groups[-1], error="Не совпало, сверь с ключом.")
+        ask(text, valid=lambda answer: answer.upper() == groups[-1], error="That does not match the key, check it.")
 
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The vault holds the key and the disk cache, so neither lies open on the Mac.
@@ -163,15 +163,15 @@ def init(*args):
     (STATE / "index-key").write_text(derive(master, "index").hex())
     start_server()
     if TEST or "--recover" in args:
-        return print(f"Готово. Дальше: ./disk restore ФАЙЛ, или вход на {api_url()} и ./disk link")
-    print(f"Войди в Telegram на {api_url()}, жду 30 минут.")
+        return print(f"Done. Next: ./disk restore FILE, or sign in at {api_url()} and run ./disk link")
+    print(f"Sign in to Telegram at {api_url()}, waiting for 30 minutes.")
     run("open", api_url(), check=False)
     for _ in range(900):
         if sql("SELECT count(*) FROM teldrive.users;") != "0":
             link()
             return open_disk(password=password)
         time.sleep(2)
-    print("Никто не вошёл. После входа: ./disk link, потом ./disk open")
+    print("Nobody signed in. After signing in: ./disk link, then ./disk open")
 
 
 def accounts():
@@ -181,12 +181,12 @@ def accounts():
 
 def link():
     if VAULT.is_dir() and os.path.ismount(VAULT):
-        die("сначала ./disk close")
+        die("lock the disk first: ./disk close")
     start_server()
     users = [row.split("|", 1) for row in sql(
         "SELECT user_id, coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()]
     if len(users) not in (1, 2):
-        die(f"в Teldrive вошло аккаунтов: {len(users)}, нужен 1 или 2. Войди на {api_url()}")
+        die(f"accounts signed in to Teldrive: {len(users)}, 1 or 2 are needed. Sign in at {api_url()}")
     conf, index_key = "", obscure((STATE / "index-key").read_text())
     for name, (user_id, _) in zip("ab", users):
         key = "tdk_" + secrets.token_urlsafe(32)
@@ -199,10 +199,10 @@ def link():
     CONF.write_text(conf)
     for name, (_, title) in zip("ab", users):
         rclone("mkdir", f"{name}:data")
-        print(f"{'Основной' if name == 'a' else 'Вторая копия'}: {title}")
+        print(f"{'Main account' if name == 'a' else 'Second copy'}: {title}")
     if len(users) == 1:
-        print("Второй копии пока нет: если Telegram закроет этот аккаунт, файлы пропадут.")
-    print("Подключено. Теперь открой диск: ./disk open")
+        print("There is no second copy yet: if Telegram closes this account, the files are gone.")
+    print("Connected. Now unlock the disk: ./disk open")
 
 
 # --- the disk
@@ -212,7 +212,7 @@ def attach_vault(password):
     result = run("hdiutil", "attach", "-quiet", "-nobrowse", "-stdinpass", "-mountpoint", VAULT, IMAGE,
                  input=password.encode(), check=False)
     if result.returncode:
-        die("хранилище не открылось. Скорее всего, неверный пароль.")
+        die("the disk did not unlock. Most likely the password is wrong.")
 
 
 def rc(command):
@@ -240,19 +240,19 @@ def drop_unfinished_uploads(name):
 
 def open_disk(name="a", *, password=None):
     if name not in ("a", "b"):
-        die("можно открыть a или b.")
+        die("choose a or b.")
     if not CONF.exists():
-        die("сначала ./disk init и ./disk link")
+        die("run ./disk init and ./disk link first")
     if name not in accounts():
-        die("второй аккаунт ещё не подключён.")
+        die("the second account is not connected yet.")
     if os.path.ismount(MOUNT):
-        return print(f"Уже открыт: {MOUNT}")
+        return print(f"Already unlocked: {MOUNT}")
     MOUNT.mkdir(exist_ok=True)
     if any(MOUNT.iterdir()):
-        die(f"папка {MOUNT} не пустая.")
+        die(f"the folder {MOUNT} is not empty.")
     if VAULT.is_dir() and os.path.ismount(VAULT):
         close()
-    password = password or ask("Пароль диска:", hidden=True)
+    password = password or ask("Disk password:", hidden=True)
     # Gives the space of already uploaded files back to the Mac.
     run("hdiutil", "compact", IMAGE, "-quiet", "-stdinpass", "-batteryallowed", input=password.encode(),
         check=False, capture_output=True)
@@ -286,13 +286,13 @@ def open_disk(name="a", *, password=None):
                 break
             time.sleep(0.5)
         if not os.path.ismount(MOUNT):
-            die("диск не подключился:\n" + (VAULT / "log").read_text()[-1500:])
+            die("the disk did not mount:\n" + (VAULT / "log").read_text()[-1500:])
     except BaseException:
         close()
         raise
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch"], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(f"Открыт: {MOUNT}" + (" (вторая копия, только чтение)" if name == "b" else ""))
+    print(f"Unlocked: {MOUNT}" + (" (second copy, read-only)" if name == "b" else ""))
     if not TEST and "TGC_WEB" not in os.environ:
         run("open", MOUNT, check=False)
 
@@ -314,7 +314,7 @@ def close(force=True):
     if VAULT.is_dir() and os.path.ismount(VAULT):
         if run("hdiutil", "detach", "-quiet", VAULT, check=False).returncode:
             run("hdiutil", "detach", "-quiet", "-force", VAULT)
-    print("Закрыт." + (f" Не загружено файлов: {left}. Они лежат зашифрованными и загрузятся после открытия." if left else ""))
+    print("Locked." + (f" Files not uploaded yet: {left}. They stay encrypted on this Mac and upload after you unlock." if left else ""))
     return True
 
 
@@ -326,14 +326,14 @@ def watch():
         now_wall, now_mono = time.time(), time.monotonic()
         if (now_wall - wall) - (now_mono - mono) > 5:  # the monotonic clock stands still in sleep
             close()
-            return notify("Мак засыпал, диск закрыт.")
+            return notify("The Mac was asleep, the disk is locked.")
         wall, mono = now_wall, now_mono
         if now_mono - checked < 30:
             continue
         checked, before, moved = now_mono, moved, (rc("core/stats") or {}).get("bytes")
         idle = re.search(r'"HIDIdleTime" = (\d+)', run("ioreg", "-c", "IOHIDSystem", capture_output=True, text=True).stdout)
         if idle and int(idle.group(1)) / 1e9 > IDLE_SECONDS and moved == before and not pending() and close(force=False):
-            return notify("Долго не пользовались, диск закрыт.")
+            return notify("Nobody used the Mac for a while, the disk is locked.")
 
 
 # --- the second copy
@@ -341,11 +341,11 @@ def watch():
 def copy():
     start_server()
     if pending():
-        print(f"Ещё не загружено файлов: {pending()}. Они попадут только в следующую копию.")
+        print(f"Files not uploaded yet: {pending()}. Only the next copy will have them.")
     today = datetime.date.today()
     if "b" in accounts():
         if not rclone("lsf", "a:data", capture_output=True).stdout and rclone("lsf", "b:data", capture_output=True).stdout:
-            die("основной аккаунт пуст, а во второй копии есть файлы. Ничего не меняю.")
+            die("the main account is empty and the second copy has files. Nothing was changed.")
         # Encrypted bytes go across as they are: no key needed. Deleted files wait in trash.
         rclone("sync", "a:data", "b:data", "--backup-dir", f"b:trash/{today}", "--checksum", "--transfers", "2",
                "--multi-thread-streams", "0", "--stats-one-line", "--stats", "10s", "-v" if TEST else "--progress")
@@ -379,28 +379,28 @@ def check():
                             check=False, capture_output=True) for name in names}
         failed = [name for name in names if got[name].returncode or (not got[name].stdout and int(size))]
         for name in failed:
-            bad[name] = "не отдаёт файлы"
+            bad[name] = "does not give the files back"
         if not failed and got["a"].stdout != got[names[-1]].stdout:
-            bad["ab"] = "копии отличаются (если менял файлы после копии, сначала ./disk copy)"
-    title = {"a": "Основной аккаунт", "b": "Вторая копия", "ab": "Проверка"}
+            bad["ab"] = "the copies differ (if you changed files since the last copy, run ./disk copy first)"
+    title = {"a": "Main account", "b": "Second copy", "ab": "Check"}
     for name, text in bad.items():
-        print(f"ВНИМАНИЕ. {title[name]}: {text}")
+        print(f"WARNING. {title[name]}: {text}")
         notify(f"{title[name]}: {text}")
     if not rows:
-        print("Проверять нечего: файлов нет." if len(names) == 1 else "Вторая копия пустая. Сначала сохрани список частей: ./disk copy")
+        print("Nothing to check: there are no files." if len(names) == 1 else "The second copy is empty. Save the parts list first: ./disk copy")
     elif not bad:
-        print(f"Отвечает аккаунтов: {len(names)}. Файлов: {len(rows)}, проверено: {min(5, len(rows))}.")
+        print(f"Accounts answering: {len(names)}. Files checked: {min(5, len(rows))} of {len(rows)}, all intact.")
     return not bad
 
 
 def status():
     is_open = os.path.ismount(MOUNT)
-    print(f"Диск: {'открыт, ' + str(MOUNT) if is_open else 'закрыт'}")
+    print(f"Disk: {'unlocked, ' + str(MOUNT) if is_open else 'locked'}")
     if is_open:
-        print(f"Ждут загрузки: {pending()}")
-    for name, title in zip(accounts(), ("Основной", "Вторая копия")):
+        print(f"Waiting to upload: {pending()}")
+    for name, title in zip(accounts(), ("Main account", "Second copy")):
         size = json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout)
-        print(f"{title}: файлов {size['count']}, {size['bytes'] / 1e9:.2f} ГБ")
+        print(f"{title}: {size['count']} files, {size['bytes'] / 1e9:.2f} GB")
 
 
 def restore(file):
@@ -411,16 +411,82 @@ def restore(file):
                RCLONE_CONFIG_LOCAL_FILENAME_ENCRYPTION="off", RCLONE_CONFIG_LOCAL_DIRECTORY_NAME_ENCRYPTION="false")
     dump = gzip.decompress(run(RCLONE, "cat", "local:" + file.name[:-len(".bin")], env=env, capture_output=True).stdout)
     if not TEST:
-        dialog("Заменить текущий список частей этим?")
+        dialog("Replace the current parts list with this one?")
     compose("stop", "teldrive")
     compose("exec", "-T", "postgres", "psql", "-U", "teldrive", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null", input=dump)
     start_server()
-    print("Список частей восстановлен. Дальше: ./disk link")
+    print("The parts list is restored. Next: ./disk link")
 
 
 # --- the page in the browser
 
-SERVICE_FILE = re.compile(r"(^|/)(\._[^/]*|\.DS_Store)$")  # macOS keeps its own notes in these
+SERVICE_FILE = re.compile(r"(^|/)(\._[^/]*|\.DS_Store|\.trash)$")  # macOS keeps its own notes in these, the page its trash
+TRASH = MOUNT / ".trash"
+PICTURES = threading.Semaphore(3)
+
+
+def listing(folder):
+    entries = [(entry, entry.stat()) for entry in os.scandir(folder) if not SERVICE_FILE.search(entry.name)]
+    return [{"name": entry.name, "folder": entry.is_dir(), "size": info.st_size, "time": info.st_mtime} for entry, info in entries]
+
+
+def every_file(folder=MOUNT, within=""):
+    """All files with their folders, for categories and search."""
+    found = []
+    for item in listing(folder):
+        if item["folder"]:
+            found += every_file(folder / item["name"], f"{within}/{item['name']}".lstrip("/"))
+        else:
+            found.append(dict(item, within=within))
+    return found
+
+
+def move(path, to):
+    if to.exists() and not (to.parent == path.parent and to.name.lower() == path.name.lower()):
+        raise FileExistsError(to.name)
+    to.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(path, to)
+
+
+def trash(path):
+    """.trash/TIME-DEPTH/the/old/place keeps where the item was, so it can go back."""
+    place = path.relative_to(MOUNT.resolve())
+    move(path, TRASH / f"{time.time_ns() // 10**6}-{len(place.parts)}" / place)
+
+
+def trashed():
+    found = []
+    for box in os.scandir(TRASH) if TRASH.is_dir() else []:
+        if SERVICE_FILE.search(box.name):
+            continue
+        stamp, _, depth = box.name.partition("-")
+        path = Path(box.path)
+        for _ in range(int(depth or 0)):
+            path = next((item for item in path.iterdir() if not SERVICE_FILE.search(item.name)), None)
+            if not path:
+                break
+        else:
+            found.append({"id": box.name, "name": path.name, "folder": path.is_dir(), "size": path.stat().st_size,
+                          "time": int(stamp) / 1000, "within": str(path.relative_to(box.path).parent).lstrip(".")})
+    return found
+
+
+def restore_from_trash(box):
+    item = next(item for item in trashed() if item["id"] == box)
+    place = Path(item["within"]) / item["name"]
+    move(TRASH / box / place, MOUNT / place)
+    run("rm", "-rf", TRASH / box)  # not rmtree: macOS removes ._ files by itself, and rmtree fails on what is gone
+
+
+def picture(path, side):
+    """A small JPEG made by macOS, kept in the vault: the photo itself comes from Telegram only once."""
+    info = path.stat()
+    small = VAULT / "pictures" / f"{hashlib.sha256(f'{path}|{info.st_size}|{info.st_mtime}'.encode()).hexdigest()}-{side}.jpg"
+    if not small.exists():  # shortcut: never cleaned up, about 30 KB per photo; prune when a vault holds 100 000 of them
+        small.parent.mkdir(exist_ok=True)
+        with PICTURES:
+            run("sips", "-s", "format", "jpeg", "-Z", side, path, "--out", small, capture_output=True, timeout=120)
+    return small
 
 
 class Panel:
@@ -441,10 +507,10 @@ class Panel:
     def work(self, job, commands):
         for command in commands:
             done = run(sys.executable, Path(__file__).resolve(), command, check=False, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TGC_WEB="1"))
+                       capture_output=True, text=True, env=dict(os.environ, TGC_WEB="1"))
             if done.returncode:
                 break
-        lines = [line for line in done.stdout.splitlines() if re.match("[А-ЯЁ]", line)]
+        lines = done.stdout.splitlines() + re.findall("^Error: (.+)", done.stderr, re.M)
         self.slow_at = 0
         job.update(running=False, ok=done.returncode == 0, text=lines[-1] if lines else "")
 
@@ -466,9 +532,7 @@ class Panel:
         state = dict(self.copies(), open=os.path.ismount(MOUNT), job=self.job, teldrive=api_url(), mount=str(MOUNT))
         if state["open"]:
             state["readOnly"] = bool(os.statvfs(MOUNT).f_flag & os.ST_RDONLY)
-            state["items"] = [
-                {"name": entry.name, "folder": entry.is_dir(), "size": entry.stat().st_size, "time": entry.stat().st_mtime}
-                for entry in os.scandir(folder) if not SERVICE_FILE.search(entry.name)]
+            state["items"] = listing(folder)
             state["queue"] = {item["name"]: item["tries"] for item in (rc("vfs/queue") or {}).get("queue") or []
                               if not SERVICE_FILE.search(item["name"])}
             state["moving"] = {item["name"]: {"bytes": item.get("bytes", 0), "eta": item.get("eta")}
@@ -477,18 +541,47 @@ class Panel:
 
 
 class Page(http.server.BaseHTTPRequestHandler):
-    panel, token = Panel(), ""
+    panel, token, file_key = Panel(), "", secrets.token_urlsafe(24)
+
+    def head(self, code, kind, length, policy=None, **extra):
+        self.send_response(code)
+        for name, value in {"Content-Type": kind, "Content-Length": str(length), "Cache-Control": "no-store",
+                            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                            "Cross-Origin-Resource-Policy": "same-origin",
+                            "Content-Security-Policy": policy or "default-src 'none'; style-src 'unsafe-inline'; "
+                            "script-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; "
+                            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                            **{name.replace("_", "-"): value for name, value in extra.items()}}.items():
+            self.send_header(name, value)
+        self.end_headers()
 
     def answer(self, code, body=b"", kind="application/json"):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.send_response(code)
-        for name, value in (("Content-Type", kind + "; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
-                            ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
-                            ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-                             "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")):
-            self.send_header(name, value)
-        self.end_headers()
+        self.head(code, kind + "; charset=utf-8", len(body))
         self.wfile.write(body)
+
+    def send_file(self, path, download=False):
+        """Files from the disk are never trusted: their policy lets no script run."""
+        size = path.stat().st_size
+        asked = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        first = int(asked.group(1)) if asked else 0
+        last = min(int(asked.group(2) or size) if asked else size, size - 1)
+        if asked and first >= size:
+            return self.head(416, "text/plain", 0, Content_Range=f"bytes */{size}")
+        extra = {"Content_Range": f"bytes {first}-{last}/{size}"} if asked else {}
+        if download:
+            extra["Content_Disposition"] = "attachment; filename*=UTF-8''" + urllib.parse.quote(path.name, safe="")
+        with open(path, "rb") as file:
+            self.head(206 if asked else 200, mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                      last - first + 1, "default-src 'none'; sandbox", Accept_Ranges="bytes", **extra)
+            file.seek(first)
+            left = last - first + 1
+            while left > 0:
+                block = file.read(min(left, 2**20))
+                if not block:
+                    raise ConnectionError("the file became shorter")
+                self.wfile.write(block)
+                left -= len(block)
 
     def handle_request(self):
         # The Host check stops other sites that point their own name at this Mac; the token stops everyone else.
@@ -497,35 +590,63 @@ class Page(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         if self.command == "GET" and url.path == "/":
             return self.answer(200, (ROOT / "web.html").read_bytes(), "text/html")
-        if not hmac.compare_digest(self.headers.get("X-Token", "").encode(), self.token.encode()):
-            return self.answer(403, {"error": "Открой страницу командой ./disk web"})
         query = dict(urllib.parse.parse_qsl(url.query))
-        path = (MOUNT / query.get("path", "")).resolve()
-        if path != MOUNT.resolve() and MOUNT.resolve() not in path.parents:
-            return self.answer(400, {"error": "Такого пути на диске нет."})
         route = (self.command, url.path)
+        # Pictures and videos cannot send a header. Their address carries another key that only reads files
+        # and changes on every start, so nothing lasting stays in the browser's history.
+        reads = route in (("GET", "/api/file"), ("GET", "/api/picture"))
+        if not (hmac.compare_digest(self.headers.get("X-Token", "").encode(), self.token.encode())
+                or reads and hmac.compare_digest(query.get("key", "").encode(), self.file_key.encode())):
+            return self.answer(403, {"error": "Open this page with ./disk web"})
+        path, to = self.inside(query.get("path", "")), self.inside(query.get("to", ""))
+        if not path or not to:
+            return self.answer(400, {"error": "There is no such place on the disk."})
         if route == ("GET", "/api/state"):
-            return self.answer(200, self.panel.state(path))
+            return self.answer(200, dict(self.panel.state(path), key=self.file_key))
         if route == ("POST", "/api/do") and query.get("action") in Panel.ACTIONS:
             return self.answer(202 if self.panel.do(query["action"]) else 409, {})
         if not os.path.ismount(MOUNT):
-            return self.answer(409, {"error": "Диск закрыт."})
-        if route == ("POST", "/api/reveal"):
-            run("open", "-R", path, check=False)
-            return self.answer(200, {})
-        if route == ("PUT", "/api/file"):
+            return self.answer(409, {"error": "The disk is locked."})
+        if route == ("GET", "/api/all"):
+            return self.answer(200, every_file())
+        if route == ("GET", "/api/trash"):
+            return self.answer(200, trashed())
+        if route == ("POST", "/api/restore"):
+            restore_from_trash(query.get("id"))
+        elif route == ("POST", "/api/empty"):
+            run("rm", "-rf", TRASH)
+        elif path == MOUNT.resolve() or TRASH.resolve() in (path, to) or TRASH.resolve() in to.parents:
+            return self.answer(400, {"error": "There is no such place on the disk."})
+        elif route == ("GET", "/api/file"):
+            return self.send_file(path, "download" in query)
+        elif route == ("GET", "/api/picture"):
+            return self.send_file(picture(path, 1600 if query.get("size") == "large" else 400))
+        elif route == ("PUT", "/api/file"):
             return self.receive(path)
-        self.answer(404)
+        elif route == ("POST", "/api/folder"):
+            path.mkdir()
+        elif route == ("POST", "/api/move") and to != MOUNT.resolve():
+            move(path, to)
+        elif route == ("POST", "/api/trash"):
+            trash(path)
+        elif route == ("POST", "/api/open"):
+            run("open", path)
+        elif route == ("POST", "/api/reveal"):
+            run("open", "-R", path)
+        else:
+            return self.answer(404)
+        self.answer(200, {})
+
+    @staticmethod
+    def inside(text):
+        path = (MOUNT / text).resolve()
+        return path if path == MOUNT.resolve() or MOUNT.resolve() in path.parents else None
 
     def receive(self, path):
         left = int(self.headers.get("Content-Length", -1))
         if left < 0 or path.name.startswith("._"):
-            return self.answer(400, {"error": "Файл не принят."})
-        try:
-            file = open(path, "xb")
-        except FileExistsError:
-            self.close_connection = True
-            return self.answer(409, {"error": f"«{path.name}» здесь уже есть."})
+            return self.answer(400, {"error": "This file cannot be added."})
+        file = open(path, "xb")
         try:
             with file:
                 while left:
@@ -544,9 +665,11 @@ class Page(http.server.BaseHTTPRequestHandler):
             self.handle_request()
         except (BrokenPipeError, ConnectionError):
             self.close_connection = True
-        except OSError as error:
+        except FileExistsError as error:
+            self.answer(409, {"error": f"“{Path(error.filename or error.args[0]).name}” is already here."})
+        except (OSError, StopIteration, subprocess.SubprocessError) as error:
             self.close_connection = True
-            self.answer(500, {"error": f"Диск не ответил: {error.strerror}"})
+            self.answer(500, {"error": f"The disk did not answer: {getattr(error, 'strerror', None) or 'try again'}"})
 
     do_POST = do_PUT = do_GET
 
@@ -568,7 +691,7 @@ def serve():
 
 def web():
     if not CONF.exists():
-        die("сначала ./disk init")
+        die("run ./disk init first")
     address = f"http://127.0.0.1:{WEB_PORT}/"
 
     def alive():
@@ -585,9 +708,9 @@ def web():
                 break
             time.sleep(0.25)
         else:
-            die(f"страница не запустилась, порт {WEB_PORT} занят?")
+            die(f"the page did not start, is port {WEB_PORT} taken?")
     # The key after # stays in the browser and is not sent with the address.
-    print(f"Страница диска: {address}#{web_token()}")
+    print(f"The disk's page: {address}#{web_token()}")
     if not TEST:
         run("open", f"{address}#{web_token()}", check=False)
 
@@ -604,4 +727,4 @@ if __name__ == "__main__":
             sys.exit(1)
     except subprocess.CalledProcessError as error:
         detail = error.stderr if isinstance(error.stderr, str) else (error.stderr or b"").decode(errors="replace")
-        die(f"команда не сработала: {Path(error.cmd[0]).name} {error.cmd[1] if len(error.cmd) > 1 else ''}\n{detail[-1500:]}")
+        die(f"a command failed: {Path(error.cmd[0]).name} {error.cmd[1] if len(error.cmd) > 1 else ''}\n{detail[-1500:]}")

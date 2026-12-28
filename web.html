@@ -1,305 +1,687 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="application-name" content="tg-cloud">
-<title>Диск Telegram</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='4' width='26' height='24' fill='%23f3b61f'/%3E%3Cpath d='M3 10h26M3 16h26M3 22h26' stroke='%231b2b33' stroke-width='2'/%3E%3C/svg%3E">
+<title>Telegram Disk</title>
+<script>document.documentElement.dataset.look = localStorage.theme ?? ''</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='3' width='24' height='26' rx='6' fill='%23c9c7c2'/%3E%3Ccircle cx='16' cy='14' r='3' fill='%233d4a40'/%3E%3Cpath d='M14.6 15h2.8l1 6h-4.8z' fill='%233d4a40'/%3E%3C/svg%3E">
 <style>
   :root {
-    --floor: #d6dcdb;
-    --inside: #f4f6f5;
-    --line: #c3cbca;
-    --ink: #1b2b33;
-    --frame: #1b2b33;
-    --quiet: #51626a;
-    --door: #f3b61f;
-    --groove: #c88f0c;
-    --alarm: #a92f1c;
-    --slat: 28px;
+    --page: light-dark(#fcfcfb, #1d1d1c);
+    --side: light-dark(#f1f0ee, #282826);
+    --raised: light-dark(#ffffff, #323230);
+    --ink: light-dark(#232220, #eceae6);
+    --quiet: light-dark(#6a6864, #a6a39d);
+    --line: light-dark(#1e1c1917, #ffffff17);
+    --fill: light-dark(#1e1c190d, #ffffff12);
+    --press: light-dark(#1e1c191c, #ffffff24);
+    --accent: light-dark(#3d4a40, #b7c3b2);
+    --on-accent: light-dark(#fbfbf9, #1d1f1c);
+    --band: light-dark(#1e1c1907, #ffffff08);
+    --warn: light-dark(#83560f, #dcb57d);
+    --alarm: light-dark(#9a392b, #ec9d8f);
+    --metal-1: light-dark(#f5f4f2, #6d6b68);
+    --metal-2: light-dark(#c2c0bb, #474643);
+    --metal-3: light-dark(#97958f, #2d2c2a);
+    --hole: light-dark(#55534f, #161615);
+    --rim: light-dark(#ffffff80, #ffffff2b);
+    --shadow: 0 1px 2px light-dark(#0000000f, #00000040), 0 12px 32px light-dark(#00000014, #00000066);
     color-scheme: light dark;
   }
-  @media (prefers-color-scheme: dark) {
-    :root { --floor: #263136; --inside: #324047; --frame: #0f191e; --line: #4c5c63; --ink: #e9eeed; --quiet: #adbbc0; --door: #dea21a; --groove: #a87708; --alarm: #ff9c87; }
-  }
+  :root[data-look=light] { color-scheme: light; }
+  :root[data-look=dark] { color-scheme: dark; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; background: var(--floor); color: var(--ink); font: 17px/1.45 "PT Sans", "Helvetica Neue", Arial, sans-serif; }
-  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
-  h1, h2, p, ul, dl, dd { margin: 0; padding: 0; }
-  h1 { font-size: 22px; line-height: 1.2; margin-bottom: 16px; }
-  button, .link { font: inherit; color: inherit; cursor: pointer; }
-  :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  h1, h2, h3, p, ul, pre { margin: 0; padding: 0; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 252px minmax(0, 1fr); background: var(--page); color: var(--ink); font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: default; }
+  svg { display: block; flex: none; }
+  .i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
 
-  .act { background: none; border: 2px solid var(--ink); border-radius: 4px; padding: 6px 14px; font-weight: 700; white-space: nowrap; }
-  .act:hover:not(:disabled) { background: var(--ink); color: var(--floor); }
-  .act:disabled { opacity: .45; cursor: default; }
+  .pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 14px; border: 0; border-radius: 16px; background: var(--fill); font-weight: 500; white-space: nowrap; text-decoration: none; color: inherit; }
+  .pill:hover:not(:disabled) { background: var(--press); }
+  .pill:disabled { opacity: .4; }
+  .pill.small { height: 24px; padding: 0 10px; font-size: 12px; }
+  .pill.round { width: 32px; padding: 0; }
+  .pill.main { background: var(--accent); color: var(--on-accent); }
+  .pill.main:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
 
-  /* The storage unit: a roller door over the files. */
-  .unit { position: relative; border: solid var(--frame); border-width: 10px 6px 6px; background: var(--inside); min-height: 520px; overflow: hidden; }
-  .door {
-    --cut: color-mix(in srgb, var(--groove) 85%, transparent);
-    position: absolute; inset: 0 0 auto; z-index: 2; height: 100%; color: #1b2b33;
-    background: var(--door); border-bottom: 8px solid #1b2b33; overflow: hidden;
-    display: flex; flex-direction: column; justify-content: flex-end;
+  /* Sidebar */
+  aside { margin: 10px 0 10px 10px; padding: 14px 10px; border-radius: 18px; background: var(--side); box-shadow: 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 18px; overflow-y: auto; }
+  .mounted { display: flex; align-items: center; gap: 10px; padding: 2px 2px 2px 8px; font-weight: 600; }
+  .mounted span { flex: 1; }
+  .places { list-style: none; }
+  .places button { width: 100%; display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
+  .places button:hover { background: var(--fill); }
+  .places [aria-current] { background: var(--press); font-weight: 500; }
+  .places svg { color: var(--accent); }
+  .places i { margin-left: auto; font-style: normal; font-size: 12px; font-weight: 400; color: var(--quiet); font-variant-numeric: tabular-nums; }
+  .places li:last-child { margin-top: 10px; }
+  .copies { margin-top: auto; padding: 0 8px; view-transition-name: copies; }
+  .is-locked .copies { margin-top: 0; }
+  .is-locked .copies div:first-child { border: 0; padding-top: 0; }
+  .copies div { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+  .copies h3 { font-size: 13px; font-weight: 500; }
+  .copies p { grid-column: 1 / -1; font-size: 12px; color: var(--quiet); overflow-wrap: anywhere; }
+  .copies .warn { color: var(--warn); }
+  .copies a { color: inherit; text-underline-offset: 3px; }
+  .copies footer { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--quiet); }
+  .copies select { height: 24px; padding: 0 6px; border: 0; border-radius: 12px; background: var(--fill); color: var(--ink); font: inherit; font-weight: 500; text-align-last: center; appearance: none; width: 58px; }
+  .copies select:hover { background: var(--press); }
+
+  /* Main column */
+  main { position: relative; min-width: 0; display: flex; flex-direction: column; }
+  .bar { display: flex; align-items: center; gap: 8px; min-height: 64px; padding: 10px 20px 10px 24px; }
+  .bar hgroup { flex: 1; min-width: 80px; padding-left: 4px; }
+  .bar h1 { font-size: 17px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; }
+  .bar hgroup p { font-size: 12px; color: var(--quiet); }
+  .search { display: flex; align-items: center; gap: 6px; height: 32px; width: 200px; padding: 0 12px; border-radius: 16px; background: var(--fill); color: var(--quiet); }
+  .search:focus-within { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+  .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--ink); }
+  .search input::placeholder { color: var(--quiet); }
+  .search input::-webkit-search-cancel-button { display: none; }
+  .views { display: flex; border-radius: 16px; background: var(--fill); }
+  .views button { width: 36px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 16px; background: none; color: var(--quiet); }
+  .views [aria-pressed=true] { background: var(--press); color: var(--ink); }
+
+  .scroll { flex: 1; overflow-y: auto; padding: 0 16px 16px; }
+  .cols, .row { display: grid; grid-template-columns: minmax(0, 1fr) 190px 84px 32px; gap: 0 14px; align-items: center; padding: 0 8px; }
+  .cols { position: sticky; top: 0; z-index: 1; height: 30px; background: var(--page); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+  .cols button { border: 0; background: none; padding: 4px 0; text-align: left; font-size: 12px; color: var(--quiet); }
+  .cols button[aria-pressed=true] { color: var(--ink); font-weight: 500; }
+  .cols button:nth-child(3) { text-align: right; }
+  .items { list-style: none; }
+  .row { position: relative; min-height: 38px; border-radius: 8px; }
+  .row:nth-child(even) { background: var(--band); }
+  .row:hover, .row:focus-within { background: var(--fill); }
+  .open { min-width: 0; display: flex; align-items: center; gap: 10px; height: 38px; padding: 0; border: 0; background: none; text-align: left; outline-offset: 0; }
+  .row .open::after { content: ""; position: absolute; inset: 0; }
+  .open .i { color: var(--quiet); }
+  .folder .open .i { color: var(--accent); fill: color-mix(in srgb, var(--accent) 20%, transparent); }
+  .open b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .open small { flex: 0 1 auto; min-width: 0; font-size: 12px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .when, .size { font-size: 13px; color: var(--quiet); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .size { text-align: right; }
+  .stuck .when { color: var(--alarm); }
+  .more { position: relative; z-index: 1; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 14px; background: none; color: var(--quiet); opacity: 0; }
+  :is(.row, .tile):is(:hover, :focus-within) .more, .more[aria-expanded=true] { opacity: 1; }
+  .more:hover { background: var(--press); color: var(--ink); }
+  /* One segment is one part in the channel. */
+  .parts { display: flex; gap: 2px; margin-top: 4px; }
+  .parts i { flex: 1; height: 3px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--full, 0%), var(--press) 0); }
+
+  .grid .items { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 20px 14px; padding: 8px; }
+  .grid .cols, .grid .tile .size { display: none; }
+  .tile { position: relative; }
+  .tile .open { width: 100%; height: auto; display: block; text-align: center; border-radius: 14px; }
+  .face { display: grid; place-items: center; aspect-ratio: 4 / 3; border-radius: 14px; background: var(--fill); overflow: hidden; margin-bottom: 8px; }
+  .face img { width: 100%; height: 100%; object-fit: cover; }
+  .tile .face .i { width: 44px; height: 44px; stroke-width: .8; }
+  .tile .open:hover .face { background: var(--press); }
+  .tile b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; font-size: 13px; line-height: 1.3; }
+  .tile small { display: block; margin-top: 2px; }
+  .tile .when { display: none; }
+  .tile.moving .when, .tile.stuck .when { display: block; margin-top: 4px; font-size: 12px; text-align: center; white-space: normal; }
+  .tile .more { position: absolute; top: 6px; right: 6px; background: var(--raised); box-shadow: var(--shadow); }
+  .target { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+  .empty { display: grid; place-items: center; align-content: center; gap: 12px; height: 60%; color: var(--quiet); text-align: center; }
+  .empty .i { width: 48px; height: 48px; stroke-width: .8; }
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 36px; padding: 0 24px; border-top: 1px solid var(--line); font-size: 12px; color: var(--quiet); }
+  .path { display: flex; min-width: 0; align-items: center; }
+  .path button { border: 0; background: none; padding: 2px 6px; margin-left: -6px; border-radius: 6px; color: inherit; white-space: nowrap; }
+  .path button:hover { background: var(--fill); color: var(--ink); }
+  .path button::after { content: "›"; padding-left: 8px; }
+  .drop { position: absolute; inset: 6px; z-index: 5; border-radius: 16px; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); display: grid; place-items: end center; padding-bottom: 60px; pointer-events: none; }
+  .drop span { padding: 9px 18px; border-radius: 20px; background: var(--accent); color: var(--on-accent); font-weight: 500; }
+
+  .note { position: absolute; z-index: 4; left: 50%; bottom: 52px; translate: -50% 0; width: max-content; max-width: min(520px, 90%); padding: 9px 18px; border-radius: 18px; background: var(--raised); box-shadow: var(--shadow), 0 0 0 1px var(--line); text-align: center; }
+  .note:empty { display: none; }
+  .note.bad { color: var(--alarm); }
+
+  /* Locked */
+  .locked { flex: 1; display: grid; place-content: center; justify-items: center; text-align: center; padding-bottom: 6dvh; }
+  .locked .drive { width: 168px; height: 168px; margin-bottom: 20px; filter: drop-shadow(0 18px 22px #0000001f); }
+  .locked h1 { font-size: 26px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
+  .locked p { margin: 6px 0 24px; color: var(--quiet); }
+  .locked .pill { height: 36px; min-width: 132px; border-radius: 18px; }
+  .is-locked .note { bottom: 12%; }
+  .drive { view-transition-name: drive; }
+  ::view-transition-group(drive), ::view-transition-group(copies) { animation-duration: .55s; animation-timing-function: cubic-bezier(.3, 0, .1, 1); }
+  ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .35s; }
+
+  /* Menu and windows */
+  .menu { inset: auto; margin: 0; padding: 5px; min-width: 190px; border: 0; border-radius: 12px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow), 0 0 0 1px var(--line); }
+  .menu button { display: block; width: 100%; padding: 5px 10px; border: 0; border-radius: 7px; background: none; text-align: left; }
+  .menu button:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); outline: none; }
+  .menu hr { height: 1px; margin: 5px 10px; border: 0; background: var(--line); }
+  dialog { padding: 0; border: 0; border-radius: 18px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow), 0 0 0 1px var(--line); }
+  dialog::backdrop { background: #0000002e; }
+  #ask { width: 340px; padding: 22px; }
+  #ask h2 { font-size: 15px; font-weight: 600; }
+  #ask p { margin-top: 6px; color: var(--quiet); }
+  #ask input { width: 100%; height: 34px; margin-top: 14px; padding: 0 10px; border: 1px solid var(--press); border-radius: 9px; background: var(--page); }
+  #ask footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  #look { width: min(1080px, 92vw); height: min(820px, 90dvh); }
+  #look[open] { display: flex; flex-direction: column; }
+  #look header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; }
+  #look hgroup { flex: 1; min-width: 0; padding: 0 6px; }
+  #look h2 { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #look hgroup p { font-size: 12px; color: var(--quiet); }
+  .stage { flex: 1; min-height: 0; display: grid; place-items: center; margin: 0 14px 14px; border-radius: 10px; overflow: hidden; background: var(--band); }
+  .stage :is(img, video) { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+  .stage audio { width: min(460px, 90%); }
+  .stage pre { width: 100%; height: 100%; overflow: auto; padding: 18px 20px; font: 13px/1.55 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .stage .none { display: grid; justify-items: center; gap: 14px; color: var(--quiet); text-align: center; padding: 20px; }
+  .stage .none .i { width: 72px; height: 72px; stroke-width: .6; }
+
+  @media (max-width: 900px) {
+    .bar { flex-wrap: wrap; padding-top: 14px; }
+    .bar hgroup { flex-basis: 40%; }
+    .search { width: auto; flex: 1; }
   }
-  .ready .door { transition: height .75s cubic-bezier(.6, 0, .25, 1); }
-  .door::after { /* grooves run over the lettering, as if it were painted on */
-    content: ""; position: absolute; inset: 0; pointer-events: none;
-    background: repeating-linear-gradient(to top, transparent 0 calc(var(--slat) - 3px), var(--cut) calc(var(--slat) - 3px) var(--slat));
+  @media (max-width: 720px) {
+    body { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
+    aside { display: contents; }
+    .mounted { margin: 12px 12px 0; }
+    .copies { order: 1; margin: 0 14px 20px; }
+    .is-locked .copies { margin: 0 14px 20px; }
+    .places { display: flex; flex: none; overflow-x: auto; margin: 10px 12px 0; }
+    .places button { width: auto; white-space: nowrap; }
+    .places i { display: none; }
+    .places li:last-child { margin: 0; }
+    main { flex: 1; min-height: 70dvh; }
+    .bar { padding: 8px 14px; }
+    .bar hgroup { flex: 1 0 calc(100% - 180px); order: -1; }
+    .bar .search { order: 1; flex-basis: 100%; }
+    .bar .round#back { order: -2; }
+    .bar .views { display: none; }
+    .scroll { padding: 0 8px 16px; }
+    .cols, .row { grid-template-columns: minmax(0, 1fr) auto 28px; }
+    .row .when, .cols button:nth-child(2) { display: none; }
+    .row:is(.moving, .stuck) .when { display: block; grid-row: 2; padding: 0 0 8px 28px; white-space: normal; }
+    .cols button:nth-child(3) { grid-column: 2; }
+    .more { opacity: 1; }
+    .foot { padding: 8px 16px; flex-wrap: wrap; }
+    #look header { flex-wrap: wrap; }
+    #look hgroup { flex-basis: 70%; }
   }
-  .open .door { height: 64px; }
-  .paint { margin: 0 28px 76px; font: 700 clamp(72px, 17vw, 190px)/1 "PT Sans Narrow", "PT Sans", "Arial Narrow", sans-serif; letter-spacing: -.02em; }
-  .unit:not(.ready) .paint, .open .paint { visibility: hidden; }
-  .ready.open .paint { transition: visibility 0s .75s; }
-  .handle { position: absolute; z-index: 1; inset: auto 0 0; height: 56px; padding: 0 16px 0 32px; display: flex; align-items: center; justify-content: space-between; gap: 16px; background: var(--door); }
-  .door button { position: relative; background: #1b2b33; color: #fff; border: 0; border-radius: 4px; font-weight: 700; padding: 8px 20px; white-space: nowrap; }
-  .door button:hover:not(:disabled) { background: #000; }
-  .door button:disabled { opacity: .6; cursor: default; }
-  .door :focus-visible { outline-color: #1b2b33; outline-offset: 3px; }
-
-  .inside { padding: 88px 26px 26px; }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
-  .path { padding-left: 6px; display: flex; flex-wrap: wrap; align-items: baseline; font-size: 22px; font-weight: 700; }
-  .path button { background: none; border: 0; padding: 2px 0; font-weight: 400; text-decoration: underline; text-underline-offset: 4px; }
-  .path button::after { content: "/"; display: inline-block; padding: 0 8px; }
-
-  .files { list-style: none; border-top: 1px solid var(--line); }
-  .files li { border-bottom: 1px solid var(--line); }
-  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto 84px; gap: 2px 20px; align-items: center; width: 100%; min-height: 48px; padding: 8px 6px; background: none; border: 0; text-align: left; }
-  button.row:hover { background: color-mix(in srgb, var(--door) 22%, transparent); }
-  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .folder .name { font-weight: 700; }
-  .size { text-align: right; color: var(--quiet); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .where { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 10px; max-width: 460px; color: var(--quiet); font-size: 15px; }
-
-  /* One cell is one part in the channel. */
-  .parts { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; }
-  .parts i { width: 9px; height: 14px; border: 1.5px solid var(--ink); background: linear-gradient(to top, var(--ink) var(--full, 0%), transparent 0); }
-  .moving .parts i { border-color: var(--groove); background: linear-gradient(to top, var(--door) var(--full, 0%), transparent 0); }
-
-  .stuck .where { color: var(--alarm); font-weight: 700; }
-
-  .empty { padding: 72px 6px; max-width: 30em; font-size: 20px; }
-  .drop { position: absolute; inset: 64px 0 0; z-index: 3; display: grid; place-items: center; padding: 24px; text-align: center; font-size: 24px; font-weight: 700; color: #1b2b33; background: color-mix(in srgb, var(--door) 92%, transparent); }
-
-  .note { min-height: 28px; margin: 12px 0 28px; }
-  .note.bad { color: var(--alarm); font-weight: 700; }
-
-  h2 { font-size: 22px; line-height: 1.2; margin-bottom: 8px; }
-  .copies > div { display: grid; grid-template-columns: 190px minmax(0, 1fr) auto; gap: 4px 20px; align-items: center; padding: 14px 0; border-top: 1px solid color-mix(in srgb, var(--ink) 25%, transparent); }
-  dt { font-weight: 700; }
-  dd { max-width: 34em; }
-  .copies .warn { color: var(--alarm); }
-  ol { margin: 8px 0 0; padding-left: 22px; }
-
-  @media (max-width: 680px) {
-    main { padding: 20px 12px 48px; }
-    .paint { margin: 0 14px 72px; }
-    .handle { padding: 0 10px 0 18px; font-size: 15px; line-height: 1.25; }
-    .inside { padding: 84px 14px 18px; }
-    .row { grid-template-columns: minmax(0, 1fr) auto; }
-    .where { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
-    .where:empty { display: none; }
-    .parts { justify-content: flex-start; }
-    .copies > div { grid-template-columns: 1fr; justify-items: start; }
-  }
-  @media (prefers-reduced-motion: reduce) { .ready .door, .ready.open .paint { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 </style>
 
-<main>
-  <h1>Диск Telegram</h1>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2=".5" y2="1"><stop stop-color="var(--metal-1)"/><stop offset="1" stop-color="var(--metal-2)"/></linearGradient>
+  </defs>
+  <symbol id="i-drive" viewBox="0 0 160 160">
+    <rect x="24" y="19" width="112" height="132" rx="27" fill="var(--metal-3)"/>
+    <rect x="24" y="11" width="112" height="134" rx="27" fill="url(#metal)"/>
+    <rect x="25" y="12" width="110" height="132" rx="26" fill="none" stroke="var(--rim)"/>
+    <path d="M80 57a11 11 0 0 1 5.6 20.5L89 98H71l3.400-20.500A11 11 0 0 1 80 57z" fill="var(--rim)" transform="translate(0 1.500)"/>
+    <path d="M80 57a11 11 0 0 1 5.600 20.500L89 98H71l3.400-20.500A11 11 0 0 1 80 57z" fill="var(--hole)"/>
+  </symbol>
+  <symbol id="i-files" viewBox="0 0 18 18"><path d="M2 5.200C2 4.300 2.700 3.600 3.600 3.600h2.900l1.600 1.700h6.300c.9 0 1.600.7 1.600 1.600v5.900c0 .9-.7 1.600-1.600 1.600H3.600c-.9 0-1.600-.7-1.600-1.600z"/></symbol>
+  <symbol id="i-recents" viewBox="0 0 18 18"><circle cx="9" cy="9" r="6.700"/><path d="M9 5.200V9l2.600 1.500"/></symbol>
+  <symbol id="i-photos" viewBox="0 0 18 18"><rect x="2" y="3.300" width="14" height="11.400" rx="2"/><circle cx="6.200" cy="7" r="1.200"/><path d="m2.300 13 3.700-3.300 2.600 2.300 3-3.200 4.200 4"/></symbol>
+  <symbol id="i-videos" viewBox="0 0 18 18"><rect x="1.800" y="4.500" width="10" height="9" rx="2"/><path d="m11.800 8 4.400-2.300v6.600L11.800 10"/></symbol>
+  <symbol id="i-music" viewBox="0 0 18 18"><circle cx="5" cy="13.300" r="2"/><circle cx="12.800" cy="11.800" r="2"/><path d="M7 13.300V4.700l7.800-1.700v8.800"/></symbol>
+  <symbol id="i-documents" viewBox="0 0 18 18"><path d="M4 3.600C4 2.700 4.700 2 5.600 2h4.200L14 6.200v8.200c0 .9-.7 1.600-1.600 1.600H5.600c-.9 0-1.600-.7-1.600-1.600zM9.800 2v4.200H14M6.700 9.400h4.600M6.700 12h4.600"/></symbol>
+  <symbol id="i-archives" viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="3.800" rx="1"/><path d="M3.200 6.800v6.600c0 .9.700 1.600 1.600 1.600h8.400c.9 0 1.600-.7 1.600-1.600V6.800M7.200 9.500h3.600"/></symbol>
+  <symbol id="i-other" viewBox="0 0 18 18"><path d="M4 3.600C4 2.700 4.700 2 5.600 2h4.200L14 6.200v8.200c0 .9-.7 1.600-1.600 1.600H5.600c-.9 0-1.600-.7-1.600-1.600zM9.800 2v4.200H14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 18 18"><path d="M3 4.800h12M7 4.800V3.500c0-.6.400-1 1-1h2c.6 0 1 .4 1 1v1.300M4.300 4.800l.6 9c.1.900.7 1.500 1.600 1.500h5c.9 0 1.500-.6 1.600-1.500l.6-9M7.300 7.800l.2 4.700M10.700 7.800l-.2 4.700"/></symbol>
+  <symbol id="i-search" viewBox="0 0 18 18"><circle cx="8" cy="8" r="5"/><path d="m11.800 11.800 3.700 3.700"/></symbol>
+  <symbol id="i-list" viewBox="0 0 18 18"><path d="M3 5h12M3 9h12M3 13h12"/></symbol>
+  <symbol id="i-tiles" viewBox="0 0 18 18"><rect x="3" y="3" width="4.800" height="4.800" rx="1.200"/><rect x="10.200" y="3" width="4.800" height="4.800" rx="1.200"/><rect x="3" y="10.200" width="4.800" height="4.800" rx="1.200"/><rect x="10.200" y="10.200" width="4.800" height="4.800" rx="1.200"/></symbol>
+  <symbol id="i-new-folder" viewBox="0 0 18 18"><path d="M2 5.200C2 4.300 2.700 3.600 3.600 3.600h2.900l1.600 1.700h6.300c.9 0 1.600.7 1.600 1.600v5.900c0 .9-.7 1.600-1.600 1.600H3.600c-.9 0-1.600-.7-1.600-1.600zM9 7.700v4.200M6.900 9.800h4.200"/></symbol>
+  <symbol id="i-back" viewBox="0 0 18 18"><path d="M11 3.800 5.800 9l5.200 5.200"/></symbol>
+  <symbol id="i-next" viewBox="0 0 18 18"><path d="M7 3.800 12.200 9 7 14.200"/></symbol>
+  <symbol id="i-close" viewBox="0 0 18 18"><path d="m4.800 4.800 8.400 8.400M13.200 4.800l-8.400 8.400"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 18 18"><g fill="currentColor" stroke="none"><circle cx="4" cy="9" r="1.300"/><circle cx="9" cy="9" r="1.300"/><circle cx="14" cy="9" r="1.300"/></g></symbol>
+</svg>
 
-  <section class="unit" id="unit" aria-label="Файлы">
-    <div class="door">
-      <div class="paint" id="paint">Закрыто</div>
-      <div class="handle"><span id="doorNote"></span><button id="door" disabled>Открыть диск</button></div>
-    </div>
-    <div class="inside" id="inside" hidden>
-      <div class="bar">
-        <nav class="path" id="path" aria-label="Папка"></nav>
-        <button class="act" id="add">Добавить файлы</button>
-        <input type="file" id="pick" multiple hidden>
-      </div>
-      <ul class="files" id="files"></ul>
-      <p class="empty" id="empty" hidden></p>
-    </div>
-    <div class="drop" id="drop" hidden></div>
+<aside>
+  <div class="mounted" id="mounted" hidden>
+    <svg class="drive" width="26" height="26" aria-hidden="true"><use href="#i-drive"/></svg>
+    <span>Telegram Disk</span>
+    <button class="pill small" id="lock">Lock</button>
+  </div>
+  <ul class="places" id="places" hidden></ul>
+  <section class="copies" aria-label="Copies">
+    <div><h3>Main account</h3><button class="pill small" data-do="check">Check</button><p id="main"></p></div>
+    <div><h3>Second copy</h3><button class="pill small" id="link" data-do="link" hidden>Connect</button><p id="second"></p></div>
+    <div><h3>Parts list</h3><button class="pill small" data-do="copy">Save Now</button><p id="index"></p></div>
+    <footer><a id="accounts" target="_blank" rel="noreferrer">Accounts and bots</a>
+      <select id="theme" aria-label="Appearance"><option value="">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></footer>
+  </section>
+</aside>
+
+<main id="stage">
+  <section class="locked" id="locked" hidden>
+    <svg class="drive" aria-hidden="true"><use href="#i-drive"/></svg>
+    <h1>Telegram Disk</h1>
+    <p id="held"></p>
+    <button class="pill main" id="unlock">Unlock…</button>
   </section>
 
+  <div class="bar" id="bar" hidden>
+    <button class="pill round" id="back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button>
+    <hgroup><h1 id="title" tabindex="-1"></h1><p id="count"></p></hgroup>
+    <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="query" placeholder="Search" aria-label="Search the disk"></label>
+    <div class="views" role="group" aria-label="View">
+      <button id="asList" aria-label="List"><svg class="i"><use href="#i-list"/></svg></button>
+      <button id="asGrid" aria-label="Icons"><svg class="i"><use href="#i-tiles"/></svg></button>
+    </div>
+    <button class="pill round" id="mkdir" aria-label="New Folder" title="New Folder"><svg class="i"><use href="#i-new-folder"/></svg></button>
+    <button class="pill main" id="add">Add Files…</button>
+    <button class="pill" id="empty">Empty Trash…</button>
+    <input type="file" id="pick" multiple hidden>
+  </div>
+  <div class="scroll" id="scroll" hidden>
+    <div class="cols" id="cols"><button data-sort="name">Name</button><button data-sort="time">Date Modified</button><button data-sort="size">Size</button></div>
+    <ul class="items" id="items"></ul>
+    <div class="empty" id="none"></div>
+  </div>
+  <footer class="foot" id="foot" hidden><nav class="path" id="path" aria-label="Folder"></nav><span id="activity"></span></footer>
+  <div class="drop" id="drop" hidden><span></span></div>
   <p class="note" id="note" role="status"></p>
-
-  <section>
-    <h2>Где лежат файлы</h2>
-    <dl class="copies">
-      <div><dt>Основной аккаунт</dt><dd id="main"></dd><button class="act" data-do="check">Проверить</button></div>
-      <div><dt>Вторая копия</dt><dd id="second"></dd><button class="act" id="link" data-do="link" hidden>Подключить</button></div>
-      <div><dt>Список частей</dt><dd id="index"></dd><button class="act" data-do="copy">Сохранить</button></div>
-    </dl>
-  </section>
 </main>
+
+<div class="menu" id="menu" popover role="menu"></div>
+<dialog id="ask" aria-labelledby="askTitle"><form method="dialog">
+  <h2 id="askTitle"></h2><p id="askText"></p><input id="askName" autocomplete="off" spellcheck="false" aria-labelledby="askTitle">
+  <footer><button class="pill" value="" formnovalidate>Cancel</button><button class="pill main" id="askOk" value="ok"></button></footer>
+</form></dialog>
+<dialog id="look" aria-labelledby="lookName">
+  <header>
+    <button class="pill round" id="lookBack" aria-label="Previous"><svg class="i"><use href="#i-back"/></svg></button>
+    <button class="pill round" id="lookNext" aria-label="Next"><svg class="i"><use href="#i-next"/></svg></button>
+    <hgroup><h2 id="lookName"></h2><p id="lookInfo"></p></hgroup>
+    <a class="pill" id="lookSave" download>Download</a>
+    <button class="pill" id="lookOpen">Open on Mac</button>
+    <button class="pill round" id="lookClose" aria-label="Close"><svg class="i"><use href="#i-close"/></svg></button>
+  </header>
+  <div class="stage" id="lookStage"></div>
+</dialog>
 
 <script>
 const $ = id => document.getElementById(id)
-const PART = 2 ** 30
+const PART = 2 ** 30, SHOWN = 500
+const KINDS = {
+  photos: 'jpg jpeg png gif webp heic heif avif tif tiff bmp svg dng cr2 cr3 nef arw psd',
+  videos: 'mp4 mov m4v mkv avi webm mpg mpeg wmv 3gp',
+  music: 'mp3 m4a aac wav flac aiff aif ogg opus',
+  documents: 'pdf doc docx xls xlsx ppt pptx pages numbers key txt rtf md csv epub html json xml log odt',
+  archives: 'zip rar 7z tar gz tgz bz2 xz dmg iso pkg',
+}
+const KIND = Object.fromEntries(Object.entries(KINDS).flatMap(([kind, list]) => list.split(' ').map(end => [end, kind])))
+const PLACES = { files: 'All Files', recents: 'Recents', photos: 'Photos', videos: 'Videos', music: 'Music', documents: 'Documents', archives: 'Archives', other: 'Other', trash: 'Trash' }
+const TEXT = /\.(txt|md|csv|json|xml|log|html|js|css|py|sh|yaml|yml|ini|conf)$/i
+
 if (location.hash.length > 1) {
   sessionStorage.token = location.hash.slice(1)
   history.replaceState(null, '', '/')
 }
-let folder = [], state = {}, sending = [], shown = '', seenJob = null, wasOpen, failed = false, timer
+const theme = value => {
+  document.documentElement.dataset.look = localStorage.theme = $('theme').value = value
+}
+theme(localStorage.theme ?? '')
+$('theme').onchange = () => theme($('theme').value)
+
+let place = 'files', folder = [], state = {}, all = null, allAt = 0, bin = [], sending = []
+let sort = { by: 'name', down: false }, grids = JSON.parse(localStorage.grids ?? '{"photos":true}')
+let nodes = new Map(), shownItems = [], looking = null, seenJob, failed = false, timer
 
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props)
   node.append(...children)
   return node
 }
-const plural = (n, one, few, many) =>
-  `${n.toLocaleString('ru')} ${{ one, few }[new Intl.PluralRules('ru').select(n)] ?? many}`
-const size = bytes => {
-  const unit = [[1e9, 'ГБ'], [1e6, 'МБ'], [1e3, 'КБ']].find(([limit]) => bytes >= limit)
-  return unit ? `${(bytes / unit[0]).toLocaleString('ru', { maximumFractionDigits: 1 })} ${unit[1]}` : `${bytes} Б`
+const icon = name => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), use = document.createElementNS(svg.namespaceURI, 'use')
+  use.setAttribute('href', `#i-${name}`)
+  svg.setAttribute('class', 'i')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.append(use)
+  return svg
 }
-const left = seconds => seconds == null ? '' : seconds < 90 ? 'ещё пара минут'
-  : seconds < 5400 ? `ещё ${Math.round(seconds / 60)} мин` : `ещё ${(seconds / 3600).toLocaleString('ru', { maximumFractionDigits: 1 })} ч`
-const at = name => [...folder, name].join('/')
+const count = (n, one) => `${n.toLocaleString('en')} ${one}${n === 1 ? '' : 's'}`
+const size = bytes => {
+  const unit = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']].find(([limit]) => bytes >= limit)
+  return unit ? `${(bytes / unit[0]).toLocaleString('en', { maximumFractionDigits: 1 })} ${unit[1]}` : count(bytes, 'byte')
+}
+const date = seconds => {
+  const day = new Date(seconds * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(day).setHours(0, 0, 0, 0)) / 864e5)
+  const name = { 0: 'Today', 1: 'Yesterday' }[days] ?? day.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+  return `${name} at ${day.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
+}
+const left = seconds => seconds == null ? '' : seconds < 90 ? 'about a minute left'
+  : seconds < 5400 ? `${Math.round(seconds / 60)} min left` : `${(seconds / 3600).toFixed(1)} h left`
+const kind = name => KIND[name.split('.').pop().toLowerCase()] ?? 'other'
+const pathOf = item => item.within ? `${item.within}/${item.name}` : item.name
+const fileUrl = (route, path, more = {}) => `/api/${route}?${new URLSearchParams({ path, key: state.key, ...more })}`
+const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
 
 async function api(method, route, query = {}) {
-  const answer = await fetch(`${route}?${new URLSearchParams(query)}`, { method, headers: { 'X-Token': sessionStorage.token ?? '' } })
+  const answer = await fetch(`/api/${route}?${new URLSearchParams(query)}`, { method, headers: { 'X-Token': sessionStorage.token ?? '' } })
   const body = await answer.json().catch(() => ({}))
-  if (!answer.ok) throw Object.assign(new Error(body.error ?? 'Не получилось, попробуй ещё раз.'), { status: answer.status })
+  if (!answer.ok) throw Object.assign(new Error(body.error ?? 'That did not work, try again.'), { status: answer.status })
   return body
 }
+let noteTimer
 function say(text, bad = false) {
-  $('note').textContent = text
+  clearTimeout(noteTimer)
+  noteTimer = setTimeout(() => { $('note').textContent = '' }, bad ? 20000 : 8000)
+  if ($('note').textContent !== text) $('note').textContent = text
   $('note').classList.toggle('bad', bad)
 }
+const complain = error => say(error.message, true)
 
-function strip(bytes, done) {
-  const total = Math.max(1, Math.ceil(bytes / PART)), cells = Math.min(total, 24), box = el('span', { className: 'parts' })
+/* What is on screen */
+function current() {
+  if (place === 'files') {
+    const within = folder.join('/'), mine = sending.filter(file => file.folder === within)
+    return [...(state.items ?? []).filter(item => !mine.some(file => file.name === item.name)).map(item => ({ ...item, within })),
+      ...mine.map(file => ({ name: file.name, size: file.size, sent: file.sent, within }))]
+  }
+  if (place === 'trash') return bin
+  const files = all ?? []
+  if (place === 'search') {
+    const words = $('query').value.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean)
+    return files.filter(item => { const name = item.name.normalize('NFC').toLowerCase(); return words.every(word => name.includes(word)) })
+  }
+  return place === 'recents' ? [...files].sort((a, b) => b.time - a.time).slice(0, 100) : files.filter(item => kind(item.name) === place)
+}
+const inOrder = items => items.sort((a, b) => (b.folder ?? false) - (a.folder ?? false)
+  || (sort.down ? -1 : 1) * (sort.by === 'name' ? a.name.localeCompare(b.name, 'en', { numeric: true }) : (a[sort.by] ?? 0) - (b[sort.by] ?? 0)))
+
+function segments(bytes, done) {
+  const cells = Math.min(24, Math.max(1, Math.ceil(bytes / PART))), box = el('span', { className: 'parts' })
   for (let i = 0; i < cells; i++) {
-    const cell = el('i'), full = Math.min(1, Math.max(0, done / (bytes || 1) * cells - i))
-    cell.style.setProperty('--full', `${Math.round(full * 100)}%`)
+    const cell = el('i')
+    cell.style.setProperty('--full', `${Math.round(Math.min(1, Math.max(0, done / (bytes || 1) * cells - i)) * 100)}%`)
     box.append(cell)
   }
-  box.setAttribute('aria-hidden', 'true')
   return box
 }
-
-function row(item) {
-  const path = at(item.name), move = state.moving?.[path], queued = state.queue && path in state.queue
-  const where = el('span', { className: 'where' })
-  let moving = false
-  if (item.sent != null) {
-    moving = true
-    where.append(`Шифрую на Маке, ${Math.floor(item.sent / (item.size || 1) * 100)} %`, strip(item.size, 0))
-  } else if (!item.folder) {
-    moving = Boolean(move) || queued
-    const part = move ? Math.min(1, move.bytes / (item.size || 1)) : 0
-    if (move) where.append([`Загружаю, ${Math.floor(part * 100)} %`, left(move.eta)].filter(Boolean).join(', '))
-    else if (queued) where.append(state.queue[path] > 2 ? 'Не загружается, пробую ещё раз' : 'Ждёт загрузки')
-    else if (item.size > PART) where.append(plural(Math.ceil(item.size / PART), 'часть', 'части', 'частей'))
-    if (moving || item.size > PART) where.append(strip(item.size, moving ? part * item.size : item.size))
+function progress(item) {
+  if (item.sent != null) return ['moving', `Encrypting, ${Math.floor(item.sent / (item.size || 1) * 100)}%`, 0]
+  if (item.folder || place === 'trash') return []
+  const move = state.moving?.[pathOf(item)], tries = state.queue?.[pathOf(item)]
+  if (move) {
+    const part = Math.min(1, move.bytes / (item.size || 1))
+    return ['moving', [`Uploading, ${Math.floor(part * 100)}%`, left(move.eta)].filter(Boolean).join(', '), part * item.size]
   }
-  const cells = [el('span', { className: 'name', textContent: item.name }), where,
-    el('span', { className: 'size', textContent: item.folder ? 'папка' : size(item.size) })]
-  const line = item.sent != null ? el('div', { className: 'row' }, ...cells) : el('button', { className: 'row' }, ...cells)
-  if (item.folder) line.onclick = () => go([...folder, item.name])
-  else if (item.sent == null) {
-    line.title = 'Показать в Finder'
-    line.onclick = () => api('POST', '/api/reveal', { path }).catch(error => say(error.message, true))
-  }
-  return el('li', { className: [item.folder && 'folder', moving && 'moving', state.queue?.[path] > 2 && 'stuck'].filter(Boolean).join(' ') }, line)
+  return tries > 2 ? ['stuck', 'Not uploading, trying again', 0] : tries != null ? ['moving', 'Waiting to upload', 0] : []
 }
 
-function drawFiles() {
-  const here = folder.join('/')
-  const mine = sending.filter(file => file.folder === here)
-  const items = [...(state.items ?? []).filter(item => !mine.some(file => file.name === item.name)),
-    ...mine.map(file => ({ name: file.name, size: file.size, sent: file.sent }))]
-    .sort((a, b) => (b.folder ?? false) - (a.folder ?? false) || a.name.localeCompare(b.name, 'ru', { numeric: true }))
-  const picture = JSON.stringify([here, items, state.moving, state.queue])
-  if (picture === shown) return
-  shown = picture
-  const focused = document.activeElement?.closest?.('#files li')
-  const index = focused ? [...$('files').children].indexOf(focused) : -1
-  $('files').replaceChildren(...items.map(row))
-  if (index >= 0) $('files').children[index]?.firstChild.focus()
-  $('files').hidden = !items.length
-  $('empty').hidden = Boolean(items.length)
-  $('empty').textContent = folder.length ? 'Папка пустая. Перетащи сюда файлы.' : 'Здесь пока пусто. Перетащи сюда файлы или нажми «Добавить файлы».'
-  $('path').replaceChildren(...['Все файлы', ...folder].map((name, i, all) => i === all.length - 1
-    ? el('span', { textContent: name }) : el('button', { textContent: name, onclick: () => go(folder.slice(0, i)) })))
+function draw1(item, grid) {
+  const [mood, words, done] = progress(item), path = pathOf(item), sign = item.folder ? 'files' : kind(item.name)
+  const name = el('b', { textContent: item.name, title: item.name })
+  const where = !['files', 'trash'].includes(place) && item.within ? el('small', { textContent: item.within }) : ''
+  const open = el('button', { className: 'open' })
+  if (grid) {
+    const face = el('span', { className: 'face' }, icon(sign))
+    if (sign === 'photos' && !mood && place !== 'trash' && item.size < 60e6) {
+      const image = el('img', { loading: 'lazy', alt: '', src: fileUrl('picture', path) })
+      image.onload = () => face.replaceChildren(image)
+      face.append(image)
+      image.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0'
+      image.addEventListener('load', () => { image.style.cssText = '' })
+    }
+    open.append(face, name, where)
+  } else open.append(icon(sign), name, where)
+  const when = el('span', { className: 'when' }, words ?? (item.time ? date(item.time) : ''))
+  if (mood === 'moving') when.append(segments(item.size, done))
+  const node = el('li', { className: [grid ? 'tile' : 'row', item.folder && 'folder', mood].filter(Boolean).join(' ') },
+    open, when, el('span', { className: 'size', textContent: item.folder ? '' : size(item.size) }))
+  if (item.sent != null) { open.disabled = true; return node }
+  open.onclick = () => place === 'trash' ? menu(item, open) : item.folder ? go(path.split('/')) : look(item)
+  const more = el('button', { className: 'more', title: 'More', onclick: () => menu(item, more) }, icon('dots'))
+  more.setAttribute('aria-label', `More for ${item.name}`)
+  node.append(more)
+  node.oncontextmenu = event => { event.preventDefault(); menu(item, more, event) }
+  if (place !== 'trash' && !state.readOnly) {
+    node.draggable = true
+    node.ondragstart = event => event.dataTransfer.setData('application/x-disk-path', path)
+    if (item.folder) accept(node, path)
+  }
+  return node
+}
+/* Lets a folder take an item dragged onto it. */
+function accept(node, target) {
+  const ours = event => event.dataTransfer.types.includes('application/x-disk-path')
+  node.addEventListener('dragover', event => { if (ours(event)) { event.preventDefault(); node.classList.add('target') } })
+  node.addEventListener('dragleave', () => node.classList.remove('target'))
+  node.addEventListener('drop', event => {
+    if (!ours(event)) return
+    event.preventDefault()
+    node.classList.remove('target')
+    const path = event.dataTransfer.getData('application/x-disk-path'), to = [target, path.split('/').pop()].filter(Boolean).join('/')
+    if (path !== to && path !== target) change('move', { path, to })
+  })
 }
 
-const WORKING = { open: 'Введи пароль в окне macOS.', close: 'Закрываю…', copy: 'Сохраняю и проверяю копии…', check: 'Скачиваю куски файлов и сверяю…', link: 'Закрываю диск и подключаю аккаунт…' }
+function drawItems() {
+  const grid = Boolean(grids[place]), items = inOrder(current()), fresh = new Map()
+  shownItems = items.slice(0, SHOWN)
+  // A row is rebuilt only when something in it changed: photos would be loaded again otherwise.
+  for (const item of shownItems) {
+    const key = JSON.stringify([place, grid, item, progress(item)])
+    fresh.set(key, nodes.get(key) ?? draw1(item, grid))
+  }
+  const list = [...fresh.values()], old = $('items').children
+  if (list.length !== old.length || list.some((node, i) => node !== old[i])) $('items').replaceChildren(...list)
+  nodes = fresh
+  $('scroll').classList.toggle('grid', grid)
+  $('asList').setAttribute('aria-pressed', !grid)
+  $('asGrid').setAttribute('aria-pressed', grid)
+  for (const button of $('cols').children) {
+    button.setAttribute('aria-pressed', button.dataset.sort === sort.by)
+    button.textContent = { name: 'Name', time: place === 'trash' ? 'Date Deleted' : 'Date Modified', size: 'Size' }[button.dataset.sort] + (button.dataset.sort === sort.by ? sort.down ? ' ↓' : ' ↑' : '')
+  }
+  const loading = !['files', 'trash'].includes(place) && !all, bytes = items.reduce((sum, item) => sum + (item.folder ? 0 : item.size), 0)
+  $('title').textContent = place === 'search' ? 'Search' : place === 'files' ? folder.at(-1) ?? PLACES.files : PLACES[place]
+  $('count').textContent = loading ? 'Loading…' : [count(items.length, 'item'), bytes && size(bytes), items.length > SHOWN && `first ${SHOWN} shown`].filter(Boolean).join(', ')
+  $('cols').hidden = !items.length
+  $('none').hidden = loading || Boolean(items.length)
+  if (!$('none').hidden) {
+    const text = place === 'trash' ? 'The Trash is empty.' : place === 'search' ? 'Nothing with this name.' : place === 'files' || place === 'recents'
+      ? 'Drop files here, or choose Add Files.' : `No ${PLACES[place].toLowerCase()} yet.`
+    if ($('none').textContent !== text) $('none').replaceChildren(icon(place === 'search' ? 'search' : place), text)
+  }
+}
+
+const WORKING = { open: 'Type the password in the macOS window.', close: 'Locking…', copy: 'Saving and checking the copies…', check: 'Downloading pieces of files to compare…', link: 'Locking the disk and connecting the account…' }
+const DONE = { open: () => '', close: text => text.replace(/^Locked\.\s*/, ''), link: () => 'Connected. Unlock the disk to use it.' }
 
 function draw() {
-  const { open, job, server, accounts = [] } = state, busy = Boolean(job?.running)
-  $('unit').classList.toggle('open', open)
-  $('paint').inert = open
-  $('inside').hidden = !open
-  $('door').textContent = open ? 'Закрыть диск' : 'Открыть диск'
-  $('door').disabled = busy || server === false || sending.length > 0 // closing now would cut the file
+  const { open, job, server, readOnly, accounts = [] } = state, busy = Boolean(job?.running), [main, second] = accounts
+  document.body.classList.toggle('is-locked', !open)
+  $('locked').hidden = open
+  for (const id of ['mounted', 'places', 'bar', 'scroll', 'foot']) $(id).hidden = !open
+  $('held').textContent = server === false ? 'The storage does not answer. Start Docker, this page will notice.' : main ? `${size(main.bytes)}, locked` : 'Locked'
+  $('unlock').disabled = busy || server === false
+  $('lock').disabled = busy || sending.length > 0 // locking now would cut the file
   const waiting = Object.keys(state.queue ?? {}).length
-  const [main, second] = accounts
-  $('doorNote').textContent = server === false ? 'Хранилище не отвечает. Запусти Docker, страница обновится сама.'
-    : !open ? main ? `Внутри ${size(main.bytes)}, без пароля не прочитать` : '' : waiting ? `Загружается: ${plural(waiting, 'файл', 'файла', 'файлов')}`
-    : state.readOnly ? 'Открыта вторая копия, только чтение' : 'Закроется сам после 10 минут без дела'
-  $('add').hidden = Boolean(state.readOnly)
-  $('main').textContent = main ? `${main.title}, занято ${size(main.bytes)}.` : 'Нет связи с хранилищем.'
+  $('activity').textContent = waiting ? `Uploading ${count(waiting, 'file')}` : readOnly ? 'Second copy, read-only' : 'Locks itself after 10 idle minutes'
+  $('back').hidden = place !== 'files' || !folder.length
+  $('add').hidden = $('mkdir').hidden = readOnly || place === 'trash'
+  $('empty').hidden = place !== 'trash' || !bin.length || readOnly
+  $('places').replaceChildren(...Object.entries(PLACES).map(([id, name]) => {
+    const n = id === 'trash' ? 0 : id === 'files' ? all?.length : id !== 'recents' && all?.filter(item => kind(item.name) === id).length
+    const button = el('button', { onclick: () => show(id) }, icon(id), name, n ? el('i', { textContent: n.toLocaleString('en') }) : '')
+    if (id === place) button.setAttribute('aria-current', 'page')
+    if (id === 'files') accept(button, '')
+    return el('li', {}, button)
+  }))
+  $('path').replaceChildren(...(place === 'files' && folder.length ? ['Telegram Disk', ...folder] : []).map((name, i, names) => {
+    if (i === names.length - 1) return el('span', { textContent: name })
+    const button = el('button', { textContent: name, onclick: () => go(folder.slice(0, i)) })
+    accept(button, folder.slice(0, i).join('/'))
+    return button
+  }))
+
+  $('main').textContent = main ? `${main.title}, ${size(main.bytes)}` : 'No connection to the storage.'
   $('second').classList.toggle('warn', Boolean(main && !second))
-  if (second) $('second').textContent = `${second.title}, занято ${size(second.bytes)}. Обновляется вместе со списком частей.`
-  else if (main && $('second').dataset.shown !== String(state.signedIn)) {
-    const page = el('a', { href: state.teldrive, target: '_blank', rel: 'noreferrer', textContent: 'странице входа', className: 'link' })
-    $('second').replaceChildren(...(state.signedIn > 1 ? ['Второй аккаунт вошёл. Осталось подключить его.']
-      : ['Её нет. Если Telegram закроет аккаунт, файлы пропадут. Чтобы добавить, войди вторым аккаунтом на ', page, '.']))
-  }
-  $('second').dataset.shown = second ? '' : String(state.signedIn)
+  $('second').textContent = second ? `${second.title}, ${size(second.bytes)}. Updated together with the parts list.` : !main ? ''
+    : state.signedIn > 1 ? 'The second account has signed in. Connect it to start the copy.'
+    : 'None yet. If Telegram closes your account, the files are gone. Sign in with a second account below.'
   $('link').hidden = Boolean(second) || !(state.signedIn > 1)
   const saved = state.index && new Date(state.index.replace(/(\d+-\d+-\d+)-(\d\d)(\d\d)(\d\d)/, '$1T$2:$3:$4'))
   $('index').classList.toggle('warn', Boolean(main && !saved))
-  $('index').textContent = saved ? `Сохранён ${saved.toLocaleString('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}. Без него файлы не собрать, если пропадёт Мак.`
-    : main ? 'Ещё не сохранён. Без него файлы не собрать, если пропадёт Мак.' : ''
-  for (const button of document.querySelectorAll('[data-do]')) button.disabled = busy || server === false
-  if (open !== wasOpen) say('')
-  wasOpen = open
+  $('index').textContent = !main ? '' : `${saved ? `Saved ${date(saved / 1000).replace(/^[TY]/, first => first.toLowerCase())}.` : 'Not saved yet.'} Without it the files cannot be put together if this Mac is lost.`
+  $('accounts').href = state.teldrive ?? ''
+  for (const button of document.querySelectorAll('[data-do]')) button.disabled = busy || server === false || sending.length > 0
   if (busy) say(WORKING[job.name])
-  else if (job && seenJob !== job.id) { seenJob = job.id; say(job.text, !job.ok) }
-  if (open) drawFiles()
-  else shown = ''
-  $('unit').offsetHeight // the first state is shown at once, only later changes roll the door
-  $('unit').classList.add('ready')
+  else if (job && seenJob !== undefined && seenJob !== job.id) say(job.ok ? (DONE[job.name] ?? String)(job.text) : capital(job.text || 'that did not work, try again.'), !job.ok)
+  if (!busy) seenJob = job?.id ?? null
+  if (open) drawItems()
+  else { nodes = new Map(); all = null; if ($('look').open) $('look').close(); if ($('ask').open) $('ask').close() }
 }
 
-async function refresh() {
+async function refresh(force = false) {
   clearTimeout(timer)
   try {
-    state = await api('GET', '/api/state', { path: folder.join('/') })
+    const before = state.open, next = await api('GET', 'state', { path: folder.join('/') })
+    if (next.open && (force || !all || Date.now() - allAt > 30000)) [all, allAt] = [await api('GET', 'all'), Date.now()]
+    if (next.open && place === 'trash') bin = await api('GET', 'trash')
+    state = next
     if (failed) { failed = false; say('') }
-    if (!state.open) folder = []
-    draw()
+    if (!state.open) [folder, place] = [[], 'files']
+    if (before !== undefined && before !== state.open) {
+      say('')
+      if (document.startViewTransition && !document.hidden) await document.startViewTransition(draw).updateCallbackDone
+      else draw()
+      if (state.open) $('title').focus({ preventScroll: true })
+    } else draw()
   } catch (error) {
     if (error.status === 500 && folder.length) { folder = []; return refresh() }
     failed = true
-    say(error.status ? error.message : 'Страница потеряла связь с диском. Запусти ./disk web ещё раз.', true)
+    say(error.status ? error.message : 'This page lost the disk. Run ./disk web again.', true)
   }
   const active = state.job?.running || sending.length || Object.keys(state.queue ?? {}).length
   timer = setTimeout(refresh, document.hidden ? 15000 : active ? 1000 : 4000)
 }
-function go(path) { folder = path; shown = ''; refresh() }
-function act(action) {
-  api('POST', '/api/do', { action }).catch(error => say(error.message, true)).then(refresh)
+function show(id) {
+  place = id
+  folder = []
+  sort = ['recents', 'trash'].includes(id) ? { by: 'time', down: true } : { by: 'name', down: false }
+  if (id !== 'search') $('query').value = ''
+  if (id !== 'files' && id !== 'trash') draw()
+  $('scroll').scrollTop = 0
+  return refresh()
+}
+function go(path) { place = 'files'; folder = path; $('query').value = ''; $('scroll').scrollTop = 0; return refresh() }
+const act = action => api('POST', 'do', { action }).catch(complain).then(() => refresh())
+const change = (route, query = {}) => api('POST', route, query).then(() => say(''), complain).then(() => refresh(true))
+
+/* Menu, questions, preview */
+function menu(item, button, event) {
+  const path = pathOf(item), entries = place === 'trash' ? [['Put Back', () => change('restore', { id: item.id })]] : [
+    item.folder ? ['Open', () => go(path.split('/'))] : ['Preview', () => look(item)],
+    !item.folder && ['Open on Mac', () => api('POST', 'open', { path }).catch(complain)],
+    ['Show in Finder', () => api('POST', 'reveal', { path }).catch(complain)],
+    !item.folder && ['Download', () => el('a', { href: fileUrl('file', path, { download: 1 }), download: item.name }).click()],
+    ...(state.readOnly ? [] : [null, ['Rename…', () => rename(item)], ['Move to Trash', () => change('trash', { path })]]),
+  ].filter(entry => entry !== false)
+  $('menu').replaceChildren(...entries.map(entry => {
+    if (!entry) return el('hr')
+    const line = el('button', { textContent: entry[0], onclick: () => { $('menu').hidePopover(); entry[1]() } })
+    line.setAttribute('role', 'menuitem')
+    return line
+  }))
+  $('menu').showPopover()
+  const from = button.getBoundingClientRect(), box = $('menu').getBoundingClientRect()
+  $('menu').style.left = `${Math.max(8, Math.min(event?.clientX ?? from.right - box.width, innerWidth - box.width - 8))}px`
+  $('menu').style.top = `${Math.max(8, Math.min(event?.clientY ?? from.bottom + 4, innerHeight - box.height - 8))}px`
+  $('menu').firstChild.focus()
+}
+$('menu').onkeydown = event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key], lines = [...$('menu').querySelectorAll('button')]
+  if (!step) return
+  event.preventDefault()
+  lines.at((lines.indexOf(document.activeElement) + step) % lines.length).focus()
+}
+function ask(title, { text = '', name, ok }) {
+  $('askTitle').textContent = title
+  $('askText').textContent = text
+  $('askText').hidden = !text
+  $('askName').hidden = name === undefined
+  $('askName').required = name !== undefined
+  $('askName').value = name ?? ''
+  $('askOk').textContent = ok
+  $('ask').returnValue = ''
+  $('ask').showModal()
+  if (name !== undefined) { $('askName').focus(); $('askName').setSelectionRange(0, name.lastIndexOf('.') > 0 ? name.lastIndexOf('.') : name.length) }
+  return new Promise(done => { $('ask').onclose = () => done($('ask').returnValue === 'ok' && ($('askName').value.trim().replaceAll('/', ':') || true)) })
+}
+async function rename(item) {
+  const name = await ask(`Rename “${item.name}”`, { name: item.name, ok: 'Rename' })
+  if (name && name !== item.name) change('move', { path: pathOf(item), to: [item.within, name].filter(Boolean).join('/') })
+}
+$('mkdir').onclick = async () => {
+  const name = await ask('New Folder', { name: 'Untitled Folder', ok: 'Create' })
+  if (!name) return
+  if (place !== 'files') [place, folder] = ['files', []]
+  change('folder', { path: [...folder, name].join('/') })
+}
+$('empty').onclick = async () => {
+  if (await ask('Empty the Trash?', { text: `${count(bin.length, 'item')} will be deleted. You cannot undo this here.`, ok: 'Empty Trash' })) change('empty')
 }
 
+async function look(item) {
+  const path = pathOf(item), type = kind(item.name), files = shownItems.filter(other => !other.folder && other.sent == null)
+  looking = item
+  $('lookName').textContent = item.name
+  $('lookInfo').textContent = `${size(item.size)}, ${date(item.time)}`
+  $('lookSave').href = fileUrl('file', path, { download: 1 })
+  $('lookSave').download = item.name
+  $('lookBack').disabled = $('lookNext').disabled = files.length < 2
+  const plain = text => $('lookStage').replaceChildren(el('div', { className: 'none' }, icon(type), text))
+  const cannot = () => { if (looking === item) plain('There is no preview for this file. Open it on the Mac instead.') }
+  if (!$('look').open) $('look').showModal()
+  if (type === 'photos' || /\.pdf$/i.test(item.name)) {
+    plain('Loading…')
+    const image = el('img', { alt: item.name, src: fileUrl('picture', path, { size: 'large' }), onerror: cannot })
+    image.onload = () => { if (looking === item) $('lookStage').replaceChildren(image) }
+  } else if (type === 'videos' || type === 'music') {
+    $('lookStage').replaceChildren(el(type === 'videos' ? 'video' : 'audio', { controls: true, src: fileUrl('file', path), onerror: cannot }))
+  } else if (TEXT.test(item.name)) {
+    plain('Loading…')
+    const answer = await fetch(fileUrl('file', path), { headers: item.size ? { Range: 'bytes=0-199999' } : {} }).catch(() => null)
+    const text = answer?.ok && await answer.text()
+    if (looking === item) text === false || text == null ? cannot() : $('lookStage').replaceChildren(el('pre', { textContent: text + (item.size > 200000 ? '\n…' : '') }))
+  } else cannot()
+}
+function lookFurther(step) {
+  const files = shownItems.filter(item => !item.folder && item.sent == null), at = files.findIndex(item => pathOf(item) === pathOf(looking))
+  if (files.length > 1) look(files.at((at + step) % files.length))
+}
+$('look').onclose = () => { looking = null; $('lookStage').replaceChildren() }
+$('look').onclick = event => { if (event.target === $('look')) $('look').close() }
+$('look').onkeydown = event => {
+  if (event.target.matches('video, audio')) return
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+  if (step) { event.preventDefault(); lookFurther(step) }
+}
+$('lookBack').onclick = () => lookFurther(-1)
+$('lookNext').onclick = () => lookFurther(1)
+$('lookClose').onclick = () => $('look').close()
+$('lookOpen').onclick = () => api('POST', 'open', { path: pathOf(looking) }).catch(complain)
+
+/* Adding files */
 function send(file) {
   return new Promise(done => {
     const call = new XMLHttpRequest()
     call.open('PUT', `/api/file?${new URLSearchParams({ path: [file.folder, file.name].filter(Boolean).join('/') })}`)
     call.setRequestHeader('X-Token', sessionStorage.token ?? '')
-    call.upload.onprogress = event => { file.sent = event.loaded; if (state.open) drawFiles() }
+    call.upload.onprogress = event => { file.sent = event.loaded; if (state.open) drawItems() }
     call.onloadend = () => {
       if (call.status !== 201) {
-        let text = `«${file.name}» не добавлен: связь прервалась.`
+        let text = `“${file.name}” was not added, the connection broke.`
         try { text = JSON.parse(call.responseText).error ?? text } catch {}
         say(text, true)
       }
@@ -309,37 +691,50 @@ function send(file) {
   })
 }
 async function add(files) {
+  if (place !== 'files') await show('files')
   const idle = !sending.length, here = folder.join('/')
   const taken = new Set([...state.items, ...sending.filter(file => file.folder === here)].map(file => file.name.normalize('NFC')))
   const fresh = [...files].map(file => ({ file, name: file.name.normalize('NFC'), size: file.size, sent: 0, folder: here }))
-  const twice = fresh.filter(file => taken.has(file.name)).map(file => `«${file.name}»`)
-  say(twice.length ? `Здесь уже есть: ${twice.join(', ')}. Переименуй и добавь снова.` : '', true)
+  const twice = fresh.filter(file => taken.has(file.name)).map(file => `“${file.name}”`)
+  say(twice.length ? `Already here: ${twice.join(', ')}. Rename and add again.` : '', true)
   sending.push(...fresh.filter(file => !taken.has(file.name)))
   draw()
   if (!idle) return
   while (sending.length) {
     await send(sending[0])
     sending.shift()
-    await refresh()
+    await refresh(true)
   }
 }
 
-$('door').onclick = () => act(state.open ? 'close' : 'open')
+$('unlock').onclick = () => act('open')
+$('lock').onclick = () => act('close')
+for (const button of document.querySelectorAll('[data-do]')) button.onclick = () => act(button.dataset.do)
+$('back').onclick = () => go(folder.slice(0, -1))
 $('add').onclick = () => $('pick').click()
 $('pick').onchange = () => { add($('pick').files); $('pick').value = '' }
-for (const button of document.querySelectorAll('[data-do]')) button.onclick = () => act(button.dataset.do)
+for (const button of $('cols').children) button.onclick = () => {
+  sort = { by: button.dataset.sort, down: button.dataset.sort === sort.by ? !sort.down : button.dataset.sort !== 'name' }
+  drawItems()
+}
+for (const [id, grid] of [['asList', false], ['asGrid', true]]) $(id).onclick = () => { grids[place] = grid; localStorage.grids = JSON.stringify(grids); drawItems() }
+$('query').oninput = () => { if (!$('query').value.trim()) show('files'); else if (place === 'search') drawItems(); else { const text = $('query').value; show('search'); $('query').value = text } }
+addEventListener('keydown', event => {
+  if ((event.metaKey || event.ctrlKey) && event.key === 'f' && state.open) { event.preventDefault(); $('query').select() }
+})
 
 let depth = 0
-const canDrop = event => state.open && !state.readOnly && event.dataTransfer?.types.includes('Files')
+const canDrop = event => state.open && !state.readOnly && place !== 'trash' && event.dataTransfer?.types.includes('Files')
 addEventListener('dragenter', event => {
   if (!canDrop(event)) return
   depth++
-  $('drop').textContent = `Отпусти, и файлы лягут в «${folder.at(-1) ?? 'Все файлы'}»`
+  $('drop').firstChild.textContent = `Drop to add to “${place === 'files' && folder.at(-1) || 'All Files'}”`
   $('drop').hidden = false
 })
 addEventListener('dragleave', () => { if (depth && !--depth) $('drop').hidden = true })
-addEventListener('dragover', event => event.preventDefault())
+addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault() })
 addEventListener('drop', event => {
+  if (!event.dataTransfer?.types.includes('Files')) return
   event.preventDefault()
   depth = 0
   $('drop').hidden = true
@@ -347,7 +742,7 @@ addEventListener('drop', event => {
   const entries = [...event.dataTransfer.items].map(item => [item.webkitGetAsEntry?.(), item.getAsFile()])
   const files = entries.filter(([entry]) => !entry?.isDirectory).map(([, file]) => file)
   if (files.length) add(files)
-  if (files.length < entries.length) say('Папки целиком перетаскивай в окно TelegramDisk в Finder.', true)
+  if (files.length < entries.length) say('Drag whole folders into the TelegramDisk window in Finder.', true)
 })
 addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
 addEventListener('beforeunload', event => { if (sending.length) event.preventDefault() })

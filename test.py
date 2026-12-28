@@ -64,7 +64,7 @@ def setup(*extra, recovery=None):
 
 def wait_uploaded():
     for _ in range(300):
-        if "Ждут загрузки: 0" in disk("status"):
+        if "Waiting to upload: 0" in disk("status"):
             return
         time.sleep(2)
     raise AssertionError("upload did not finish")
@@ -117,8 +117,34 @@ def check_page():
     assert page("PUT", "/api/file?path=счёт.txt", body=b"from the page")[0] == 201
     assert page("PUT", "/api/file?path=счёт.txt", body=b"overwrite")[0] == 409
     assert (MOUNT / "счёт.txt").read_bytes() == b"from the page"
-    names = {item["name"] for item in json.loads(page("GET", "/api/state")[1])["items"]}
+    state = json.loads(page("GET", "/api/state")[1])
+    names = {item["name"] for item in state["items"]}
     assert "счёт.txt" in names and not any(name.startswith("._") for name in names), names
+
+    # Pictures and videos: a key that reads files and does nothing else, and a policy that runs no script from the disk.
+    (MOUNT / "evil.html").write_bytes(b"<script>steal()</script>")
+    reading = f"key={state['key']}"
+    assert page("GET", f"/api/file?path=evil.html&{reading}", key=False) == (200, b"<script>steal()</script>")
+    with urllib.request.urlopen(f"http://127.0.0.1:8793/api/file?path=evil.html&{reading}") as answer:
+        assert answer.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
+    assert page("GET", f"/api/state?{reading}", key=False)[0] == 403
+    assert page("POST", f"/api/trash?path=evil.html&{reading}", key=False)[0] == 403
+    assert page("GET", f"/api/file?path=../s/env&{reading}", key=False)[0] == 400
+
+    # Folders, moving, trash and back.
+    assert page("POST", "/api/folder?path=Дом")[0] == 200
+    assert page("POST", "/api/move?path=счёт.txt&to=Дом/счёт 2.txt")[0] == 200
+    assert page("POST", "/api/move?path=evil.html&to=Дом/счёт 2.txt")[0] == 409
+    assert page("POST", "/api/move?path=evil.html&to=../evil.html")[0] == 400
+    assert {"name": "счёт 2.txt", "within": "Дом"}.items() <= {i["name"]: i for i in json.loads(page("GET", "/api/all")[1])}["счёт 2.txt"].items()
+    for path in ("Дом/счёт 2.txt", "Дом"):
+        assert page("POST", f"/api/trash?path={path}")[0] == 200
+    assert not (MOUNT / "Дом").exists() and page("POST", "/api/trash?path=")[0] == 400
+    waiting = {item["name"]: item["id"] for item in json.loads(page("GET", "/api/trash")[1])}
+    assert set(waiting) == {"счёт 2.txt", "Дом"}, waiting
+    assert page("POST", f"/api/restore?id={waiting['счёт 2.txt']}")[0] == 200
+    assert (MOUNT / "Дом/счёт 2.txt").read_bytes() == b"from the page"
+    assert page("POST", "/api/empty")[0] == 200 and json.loads(page("GET", "/api/trash")[1]) == []
     stop_page()
 
 
@@ -134,7 +160,7 @@ def main():
     disk("init", ok=False)                                   # never overwrites keys
     disk("link", ok=False)                                   # nobody signed in yet
     sql("INSERT INTO teldrive.users (user_id, username) VALUES (101, 'first');")
-    assert "Второй копии пока нет" in disk("link")           # one account is enough to start
+    assert "There is no second copy yet" in disk("link")           # one account is enough to start
     disk("open", text=PASSWORD + "\n")
     (MOUNT / "early.txt").write_bytes(b"early")
     time.sleep(5)
@@ -144,9 +170,9 @@ def main():
     disk("copy")
     disk("open", "b", ok=False)
     sql("INSERT INTO teldrive.users (user_id, username) VALUES (202, 'second');")
-    assert "Вторая копия: second" in disk("link")
+    assert "Second copy: second" in disk("link")
 
-    assert "неверный пароль" in disk("open", text="wrong password\n", ok=False)
+    assert "password is wrong" in disk("open", text="wrong password\n", ok=False)
     assert not os.path.ismount(STATE / "vault")
     disk("open", text=PASSWORD + "\n")
     (MOUNT / "docs").mkdir()
@@ -172,7 +198,7 @@ def main():
     disk("open", text=PASSWORD + "\n")
     want["closed.bin"] = write_big("closed.bin")
     wait_half_uploaded()
-    assert "Не загружено файлов: 1" in disk("close")
+    assert "Files not uploaded yet: 1" in disk("close")
     disk("open", text=PASSWORD + "\n")
     assert int(sql(SQL_STORED)) == 0
     wait_uploaded()
@@ -231,7 +257,7 @@ def main():
                     "cat > /t/state.json"], input=json.dumps(state).encode(), check=True)
     compose("start", "teldrive")
     time.sleep(3)
-    assert "Основной аккаунт: не отдаёт файлы" in disk("copy", ok=False)
+    assert "Main account: does not give the files back" in disk("copy", ok=False)
     disk("open", "b", text=PASSWORD + "\n")
     assert {name: digest(MOUNT / name) for name in want} == want
     disk("close")
