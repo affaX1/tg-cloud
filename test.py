@@ -49,12 +49,12 @@ def setup(*extra, recovery=None):
     process.stdin.write("12345\n" + "0" * 32 + "\n" + (recovery + "\n" if recovery else "") + (PASSWORD + "\n") * 2)
     process.stdin.flush()
     output = ""
-    while recovery is None and "4 символа ключа" not in output:
+    while recovery is None and len(re.findall(r"^[A-Z2-7]{4}(?: [A-Z2-7]{4}){6}\n", output, re.M)) < 2:
         char = process.stdout.read(1)
         assert char, output
         output += char
     if recovery is None:
-        recovery = " ".join(re.findall(r"^   ([A-Z2-7]{4}(?: [A-Z2-7]{4})+)$", output, re.M))
+        recovery = " ".join(re.findall(r"^([A-Z2-7]{4}(?: [A-Z2-7]{4}){6})$", output, re.M))
         process.stdin.write(recovery[-4:] + "\n")
         process.stdin.flush()
     rest = process.communicate()[0]
@@ -102,9 +102,18 @@ def main():
     assert len(recovery.replace(" ", "")) == 56
     disk("init", ok=False)                                   # never overwrites keys
     disk("link", ok=False)                                   # nobody signed in yet
-    sql("""INSERT INTO teldrive.users (user_id, username, created_at)
-           VALUES (101, 'first', now()), (202, 'second', now() + interval '1 second');""")
-    disk("link")
+    sql("INSERT INTO teldrive.users (user_id, username) VALUES (101, 'first');")
+    assert "Второй копии пока нет" in disk("link")           # one account is enough to start
+    disk("open", text=PASSWORD + "\n")
+    (MOUNT / "early.txt").write_bytes(b"early")
+    time.sleep(5)
+    wait_uploaded()
+    disk("link", ok=False)                                   # would replace the key the open disk uses
+    disk("close")
+    disk("copy")
+    disk("open", "b", ok=False)
+    sql("INSERT INTO teldrive.users (user_id, username) VALUES (202, 'second');")
+    assert "Вторая копия: second" in disk("link")
 
     assert "неверный пароль" in disk("open", text="wrong password\n", ok=False)
     assert not os.path.ismount(STATE / "vault")
@@ -144,6 +153,7 @@ def main():
     disk("open", "b", text=PASSWORD + "\n")
     assert {name: digest(MOUNT / name) for name in want} == want
     assert (MOUNT / "docs" / SECRET_NAME).read_bytes() == SECRET_TEXT
+    assert (MOUNT / "early.txt").read_bytes() == b"early"
     disk("close")
 
     # Deleted by mistake: gone from the disk, still in the trash of the second copy.

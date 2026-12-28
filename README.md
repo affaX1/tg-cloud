@@ -1,13 +1,13 @@
 # tg-cloud
 
-An encrypted macOS disk whose files live in private channels of two Telegram accounts. Files are encrypted on the Mac, cut into 1 GB parts and stored twice. Built on [Teldrive](https://github.com/tgdrive/teldrive) and [rclone](https://github.com/tgdrive/rclone). The rest of this page and the program's messages are in Russian.
+An encrypted macOS disk whose files live in a private Telegram channel. Files are encrypted on the Mac and cut into 1 GB parts; a second Telegram account can hold a full copy. Built on [Teldrive](https://github.com/tgdrive/teldrive) and [rclone](https://github.com/tgdrive/rclone). The rest of this page and the program's messages are in Russian.
 
 ---
 
-Зашифрованный диск для Мака. В Finder это обычная папка, а файлы лежат в закрытых каналах двух аккаунтов Telegram.
+Зашифрованный диск для Мака. В Finder это обычная папка, а файлы лежат в закрытом канале Telegram.
 
 - Файл и его имя шифруются на Маке. В канале видны только нечитаемые части по 1 ГБ.
-- Во втором аккаунте лежит полная копия.
+- Второй аккаунт хранит полную копию. Можно начать с одного и добавить второй позже.
 - Диск закрывается сам после сна и после 10 минут простоя.
 - Ключ и кеш диска лежат в зашифрованном образе macOS, он открывается твоим паролем.
 
@@ -16,7 +16,7 @@ An encrypted macOS disk whose files live in private channels of two Telegram acc
 ## Что нужно
 
 - Мак с Apple Silicon, Docker, Python 3.9 или новее
-- два аккаунта Telegram на разных номерах, на каждом включён облачный пароль
+- один или два аккаунта Telegram на разных номерах, на каждом включён облачный пароль
 - свои `api_id` и `api_hash` с [my.telegram.org](https://my.telegram.org) (API development tools)
 
 ## Установка
@@ -35,11 +35,9 @@ mkdir -p bin && unzip -jo rclone-v1.76.1-darwin-arm64.zip '*/rclone' -d bin
 ./disk init
 ```
 
-Команда спросит `api_id`, `api_hash` и пароль диска, потом покажет ключ для записи на бумагу. Затем открой http://127.0.0.1:8791, войди первым аккаунтом, выйди и войди вторым. Первый станет основным.
+Появятся окна: `api_id`, `api_hash`, пароль диска и ключ, который нужно записать на бумагу. Затем откроется http://127.0.0.1:8791. Войди там в Telegram, и диск подключится сам.
 
-```bash
-./disk link
-```
+Чтобы добавить второй аккаунт, войди им на той же странице, потом `./disk close`, `./disk link` и `./disk copy`. Первый останется основным. Пока аккаунт один, второй копии нет.
 
 ## Каждый день
 
@@ -47,17 +45,17 @@ mkdir -p bin && unzip -jo rclone-v1.76.1-darwin-arm64.zip '*/rclone' -d bin
 | --- | --- |
 | `./disk open` | открывает диск в `~/TelegramDisk` |
 | `./disk close` | закрывает. Недогруженное остаётся зашифрованным и загрузится после открытия |
-| `./disk copy` | обновляет вторую копию и проверяет обе |
-| `./disk check` | скачивает случайные куски из обоих аккаунтов и сравнивает |
+| `./disk copy` | сохраняет список частей в канал, обновляет вторую копию и всё проверяет |
+| `./disk check` | скачивает случайные куски из каждого аккаунта и сравнивает |
 | `./disk status` | сколько файлов и что ещё ждёт загрузки |
 
-Файл попадает во вторую копию только после `./disk copy`. Удалённое и изменённое лежит там ещё 30 дней в папке `trash`.
+Делай `./disk copy` после важных загрузок: без свежего списка частей файлы не собрать, если пропадёт Мак. Во вторую копию файл тоже попадает только так. Удалённое и изменённое лежит там ещё 30 дней в папке `trash`.
 
 ## Если что-то пропало
 
 **Основной аккаунт заблокирован.** `./disk open b` открывает вторую копию для чтения.
 
-**Пропал Мак или база.** Список частей лежит в обоих каналах, в файлах `index-ДАТА.sql.gz.bin`. Поставь программу заново и:
+**Пропал Мак или база.** Список частей лежит в канале, в файлах `index-ДАТА.sql.gz.bin`. Поставь программу заново и:
 
 1. `./disk init --recover` и введи ключ с бумаги;
 2. скачай последний `index-*.bin` из канала обычным Telegram, имя не меняй;

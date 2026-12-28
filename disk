@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Encrypted disk stored in two Telegram accounts.
+"""Encrypted disk stored in one or two Telegram accounts.
 
-  ./disk init           first setup (init --recover: from the paper key)
-  ./disk link           connect the two accounts after signing in to Teldrive
+  ./disk init           first setup, ends with the disk open (init --recover: from the paper key)
+  ./disk link           connect the accounts signed in to Teldrive (run again to add the second)
   ./disk open [b]       open the disk (b: the second copy, read-only)
   ./disk close          close it
-  ./disk copy           update the second copy and test both
-  ./disk check          test that both accounts still give the files back
+  ./disk copy           back up the parts list, update the second copy, test
+  ./disk check          test that the accounts still give the files back
   ./disk status
   ./disk restore FILE   restore the parts list from index-*.bin downloaded from a channel
 """
-import base64, datetime, getpass, gzip, hashlib, hmac, json, os, random, re, secrets
+import base64, datetime, gzip, hashlib, hmac, json, os, random, re, secrets
 import subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
@@ -49,8 +49,20 @@ def sql(text):
                    input=text, capture_output=True, text=True).stdout.strip()
 
 
-def secret(prompt):
-    return getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+def dialog(text, *options):
+    """A macOS window. What is typed or shown there never reaches the terminal history."""
+    done = run("osascript", "-e", "on run a", "-e", "tell current application to activate", "-e",
+               f'display dialog (item 1 of a) with title "Диск Telegram" {" ".join(options)}', "-e", "end run", text,
+               check=False, capture_output=True, text=True)
+    if done.returncode:
+        die("отменено." if "-128" in done.stderr else "окно не показалось: " + done.stderr.strip())
+    return done.stdout.rstrip("\n").partition("text returned:")[2]
+
+
+def ask(text, hidden=False):
+    if TEST:
+        return sys.stdin.readline().strip()
+    return dialog(text, 'default answer ""', "with hidden answer" if hidden else "").strip()
 
 
 def notify(text):
@@ -93,12 +105,12 @@ def init(*args):
         die(f"уже настроено ({STATE}). Новые ключи сделали бы старые файлы нечитаемыми.")
     if not Path(RCLONE).exists():
         die("нет bin/rclone, как его поставить, написано в README.")
-    print("Свои api_id и api_hash: https://my.telegram.org → API development tools")
-    app_id, app_hash = input("api_id: ").strip(), secret("api_hash (не показывается): ").strip()
+    app_id = ask("Шаг 1 из 4. App api_id (число) со страницы my.telegram.org/apps:")
+    app_hash = ask("Шаг 2 из 4. App api_hash (длинная строка) с той же страницы:")
     if not app_id.isdigit() or not re.fullmatch(r"[0-9a-f]{32}", app_hash):
         die("api_id это число, api_hash это 32 символа 0-9 и a-f.")
     if "--recover" in args:
-        text = re.sub(r"[\s-]", "", secret("Ключ с бумаги: ")).upper()
+        text = re.sub(r"[\s-]", "", ask("Ключ с бумаги:")).upper()
         try:
             master = base64.b32decode(text + "=" * (-len(text) % 8))
         except ValueError:
@@ -108,19 +120,22 @@ def init(*args):
         master = master[:32]
     else:
         master = secrets.token_bytes(32)
-    password = secret("Придумай пароль диска (от 12 символов): ")
+    password = ask("Шаг 3 из 4. Придумай пароль диска, от 12 символов:", hidden=True)
     if len(password) < 12:
         die("пароль короче 12 символов.")
-    if password != secret("Ещё раз: "):
+    if password != ask("Тот же пароль ещё раз:", hidden=True):
         die("пароли не совпали.")
 
     if "--recover" not in args:
         paper = base64.b32encode(master + hashlib.sha256(master).digest()[:3]).decode()
         groups = [paper[i:i + 4] for i in range(0, len(paper), 4)]
-        print("\nЗапиши на бумагу. Без этого ключа и пароля файлы не вернёт никто:\n")
-        for i in range(0, len(groups), 7):
-            print("   " + " ".join(groups[i:i + 7]))
-        if input("\nВведи последние 4 символа ключа: ").strip().upper() != groups[-1]:
+        lines = "\n".join(" ".join(groups[i:i + 7]) for i in range(0, len(groups), 7))
+        if TEST:
+            print(lines, flush=True)
+        else:
+            dialog("Шаг 4 из 4. Запиши этот ключ на бумагу. Если потеряешь и пароль, и ключ, файлы не вернёт никто.\n\n" + lines,
+                   'buttons {"Записал"} default button 1')
+        if ask("Введи последние 4 символа записанного ключа:").upper() != groups[-1]:
             die("не совпало, ничего не создано. Запусти init ещё раз.")
 
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -139,15 +154,31 @@ def init(*args):
         f"APP_ID={app_id}", f"APP_HASH={app_hash}", ""]))
     (STATE / "index-key").write_text(derive(master, "index").hex())
     start_server()
-    print(f"\nГотово. Открой {api_url()}, войди первым аккаунтом Telegram, выйди, войди вторым.\nПотом: ./disk link")
+    if TEST or "--recover" in args:
+        return print(f"Готово. Дальше: ./disk restore ФАЙЛ, или вход на {api_url()} и ./disk link")
+    print(f"Войди в Telegram на {api_url()}, жду 30 минут.")
+    run("open", api_url(), check=False)
+    for _ in range(900):
+        if sql("SELECT count(*) FROM teldrive.users;") != "0":
+            link()
+            return open_disk(password=password)
+        time.sleep(2)
+    print("Никто не вошёл. После входа: ./disk link, потом ./disk open")
+
+
+def accounts():
+    """"a" is the main account, "b" the second copy, when there is one."""
+    return re.findall(r"^\[([ab])\]$", CONF.read_text(), re.M)
 
 
 def link():
+    if VAULT.is_dir() and os.path.ismount(VAULT):
+        die("сначала ./disk close")
     start_server()
     users = [row.split("|", 1) for row in sql(
         "SELECT user_id, coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()]
-    if len(users) != 2:
-        die(f"в Teldrive вошло аккаунтов: {len(users)}, нужно 2. Войди на {api_url()}")
+    if len(users) not in (1, 2):
+        die(f"в Teldrive вошло аккаунтов: {len(users)}, нужен 1 или 2. Войди на {api_url()}")
     conf, index_key = "", obscure((STATE / "index-key").read_text())
     for name, (user_id, _) in zip("ab", users):
         key = "tdk_" + secrets.token_urlsafe(32)
@@ -161,6 +192,8 @@ def link():
     for name, (_, title) in zip("ab", users):
         rclone("mkdir", f"{name}:data")
         print(f"{'Основной' if name == 'a' else 'Вторая копия'}: {title}")
+    if len(users) == 1:
+        print("Второй копии пока нет: если Telegram закроет этот аккаунт, файлы пропадут.")
     print("Подключено. Дальше: ./disk open")
 
 
@@ -197,11 +230,13 @@ def drop_unfinished_uploads(name):
         call("DELETE", "/" + upload["id"])
 
 
-def open_disk(name="a"):
+def open_disk(name="a", *, password=None):
     if name not in ("a", "b"):
         die("можно открыть a или b.")
     if not CONF.exists():
         die("сначала ./disk init и ./disk link")
+    if name not in accounts():
+        die("второй аккаунт ещё не подключён.")
     if os.path.ismount(MOUNT):
         return print(f"Уже открыт: {MOUNT}")
     MOUNT.mkdir(exist_ok=True)
@@ -209,7 +244,7 @@ def open_disk(name="a"):
         die(f"папка {MOUNT} не пустая.")
     if VAULT.is_dir() and os.path.ismount(VAULT):
         close()
-    password = secret("Пароль диска: ")
+    password = password or ask("Пароль диска:", hidden=True)
     # Gives the space of already uploaded files back to the Mac.
     run("hdiutil", "compact", IMAGE, "-quiet", "-stdinpass", "-batteryallowed", input=password.encode(),
         check=False, capture_output=True)
@@ -292,24 +327,27 @@ def watch():
 
 def copy():
     start_server()
-    if not rclone("lsf", "a:data", capture_output=True).stdout and rclone("lsf", "b:data", capture_output=True).stdout:
-        die("основной аккаунт пуст, а во второй копии есть файлы. Ничего не меняю.")
     if pending():
         print(f"Ещё не загружено файлов: {pending()}. Они попадут только в следующую копию.")
     today = datetime.date.today()
-    # Encrypted bytes go across as they are: no key needed. Deleted files wait in trash.
-    rclone("sync", "a:data", "b:data", "--backup-dir", f"b:trash/{today}", "--checksum", "--transfers", "2",
-           "--multi-thread-streams", "0", "--stats-one-line", "--stats", "10s", "-v" if TEST else "--progress")
+    if "b" in accounts():
+        if not rclone("lsf", "a:data", capture_output=True).stdout and rclone("lsf", "b:data", capture_output=True).stdout:
+            die("основной аккаунт пуст, а во второй копии есть файлы. Ничего не меняю.")
+        # Encrypted bytes go across as they are: no key needed. Deleted files wait in trash.
+        rclone("sync", "a:data", "b:data", "--backup-dir", f"b:trash/{today}", "--checksum", "--transfers", "2",
+               "--multi-thread-streams", "0", "--stats-one-line", "--stats", "10s", "-v" if TEST else "--progress")
     with tempfile.TemporaryDirectory(dir=STATE) as folder:
         dump = Path(folder) / f"index-{datetime.datetime.now():%Y-%m-%d-%H%M%S}.sql.gz"
         text = compose("exec", "-T", "postgres", "pg_dump", "-U", "teldrive", "--clean", "--if-exists", capture_output=True).stdout
         dump.write_bytes(gzip.compress(text))
-        for name in "ab":
+        for name in accounts():
             rclone("copy", dump, f"index-{name}:")
     if not check():
         sys.exit(1)
-    for name in "ab":
+    for name in accounts():
         rclone("delete", f"index-{name}:", "--min-age", f"{KEEP_DAYS}d")
+    if "b" not in accounts():
+        return
     rclone("mkdir", "b:trash")
     for day in rclone("lsf", "--dirs-only", "b:trash", capture_output=True, text=True).stdout.split():
         if datetime.date.fromisoformat(day.rstrip("/")) < today - datetime.timedelta(days=KEEP_DAYS):
@@ -317,25 +355,26 @@ def copy():
 
 
 def check():
-    """Downloads a random piece of up to 5 files from both accounts and compares them."""
-    rows = rclone("lsf", "-R", "--files-only", "--format", "sp", "b:data", capture_output=True, text=True).stdout.splitlines()
+    """Downloads a random piece of up to 5 files from every account and compares them."""
+    names = accounts()
+    rows = rclone("lsf", "-R", "--files-only", "--format", "sp", f"{names[-1]}:data", capture_output=True, text=True).stdout.splitlines()
     bad = {}
     for row in random.sample(rows, min(5, len(rows))):
         size, path = row.split(";", 1)
         piece = ["--offset", random.randrange(max(1, int(size) - 2**20)), "--count", 2**20]
         got = {name: rclone("cat", f"{name}:data/{path}", *piece, "--retries", "1", "--low-level-retries", "3",
-                            check=False, capture_output=True) for name in "ab"}
-        failed = [name for name in "ab" if got[name].returncode or (not got[name].stdout and int(size))]
+                            check=False, capture_output=True) for name in names}
+        failed = [name for name in names if got[name].returncode or (not got[name].stdout and int(size))]
         for name in failed:
             bad[name] = "не отдаёт файлы"
-        if not failed and got["a"].stdout != got["b"].stdout:
+        if not failed and got["a"].stdout != got[names[-1]].stdout:
             bad["ab"] = "копии отличаются (если менял файлы после копии, сначала ./disk copy)"
     title = {"a": "Основной аккаунт", "b": "Вторая копия", "ab": "Проверка"}
     for name, text in bad.items():
         print(f"ВНИМАНИЕ. {title[name]}: {text}")
         notify(f"{title[name]}: {text}")
     if not bad:
-        print(f"Оба аккаунта отвечают. Файлов в копии: {len(rows)}, проверено: {min(5, len(rows))}.")
+        print(f"Отвечает аккаунтов: {len(names)}. Файлов: {len(rows)}, проверено: {min(5, len(rows))}.")
     return not bad
 
 
@@ -344,7 +383,7 @@ def status():
     print(f"Диск: {'открыт, ' + str(MOUNT) if is_open else 'закрыт'}")
     if is_open:
         print(f"Ждут загрузки: {pending()}")
-    for name, title in (("a", "Основной"), ("b", "Вторая копия")):
+    for name, title in zip(accounts(), ("Основной", "Вторая копия")):
         size = json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout)
         print(f"{title}: файлов {size['count']}, {size['bytes'] / 1e9:.2f} ГБ")
 
@@ -356,8 +395,8 @@ def restore(file):
                RCLONE_CONFIG_LOCAL_PASSWORD=obscure((STATE / "index-key").read_text()),
                RCLONE_CONFIG_LOCAL_FILENAME_ENCRYPTION="off", RCLONE_CONFIG_LOCAL_DIRECTORY_NAME_ENCRYPTION="false")
     dump = gzip.decompress(run(RCLONE, "cat", "local:" + file.name[:-len(".bin")], env=env, capture_output=True).stdout)
-    if not TEST and input("Заменить текущий список частей этим? (да): ").strip().lower() != "да":
-        die("отменено.")
+    if not TEST:
+        dialog("Заменить текущий список частей этим?")
     compose("stop", "teldrive")
     compose("exec", "-T", "postgres", "psql", "-U", "teldrive", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null", input=dump)
     start_server()
