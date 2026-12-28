@@ -120,11 +120,16 @@ def main():
     disk("open", text=PASSWORD + "\n")
     (MOUNT / "docs").mkdir()
     (MOUNT / "docs" / SECRET_NAME).write_bytes(SECRET_TEXT)
+    downloaded = WORK / "downloaded.txt"
+    downloaded.write_bytes(b"from the web")
+    subprocess.run(["xattr", "-w", "com.apple.quarantine", "0081;0;Safari;", str(downloaded)], check=True)
+    subprocess.run(["cp", str(downloaded), str(MOUNT)], check=True)
+    assert (MOUNT / "downloaded.txt").read_bytes() == b"from the web"
     want = {"big.bin": write_big("big.bin")}
     time.sleep(5)
     wait_uploaded()
     disk("close")
-    assert not os.path.ismount(MOUNT) and not os.path.ismount(STATE / "vault")
+    assert not MOUNT.exists() and not os.path.ismount(STATE / "vault")
     assert not in_channels("TOP-SECRET") and not in_channels("passport") and not in_channels("big.bin")
     assert subprocess.run(["grep", "-rlaE", "TOP-SECRET|passport-scan", str(STATE)], capture_output=True).stdout == b""
     parts = int(sql("SELECT count(*) FROM teldrive.file_parts;"))
@@ -163,9 +168,9 @@ def main():
     time.sleep(3)
     disk("close")
     disk("copy")
-    trash = subprocess.run([str(ROOT / "bin/rclone"), "--config", str(STATE / "rclone.conf"), "size", "b:trash"],
-                           capture_output=True, text=True).stdout
-    assert "Total objects: 1" in trash, trash
+    trash = subprocess.run([str(ROOT / "bin/rclone"), "--config", str(STATE / "rclone.conf"), "lsf", "-R", "--files-only",
+                            "--min-size", "900M", "b:trash"], capture_output=True, text=True).stdout
+    assert len(trash.splitlines()) == 1, trash               # macOS also keeps a tiny ._ file next to it
 
     # The Mac and the database are lost. Left: the channels and the paper key.
     documents = json.loads(channels("cat /t/state.json"))["documents"].values()

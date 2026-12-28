@@ -59,10 +59,27 @@ def dialog(text, *options):
     return done.stdout.rstrip("\n").partition("text returned:")[2]
 
 
-def ask(text, hidden=False):
-    if TEST:
-        return sys.stdin.readline().strip()
-    return dialog(text, 'default answer ""', "with hidden answer" if hidden else "").strip()
+def ask(text, hidden=False, valid=None, error=""):
+    """Asks again until the answer is valid."""
+    prompt = text
+    while True:
+        answer = sys.stdin.readline().strip() if TEST else \
+            dialog(prompt, 'default answer ""', "with hidden answer" if hidden else "").strip()
+        if valid is None or valid(answer):
+            return answer
+        if TEST:
+            die(error)
+        prompt = f"{error}\n\n{text}"
+
+
+def paper_key(text):
+    """The 32 bytes behind the key on paper, or None when it was mistyped."""
+    text = re.sub(r"[\s-]", "", text).upper()
+    try:
+        raw = base64.b32decode(text + "=" * (-len(text) % 8))
+    except ValueError:
+        return None
+    return raw[:32] if len(raw) == 35 and hashlib.sha256(raw[:32]).digest()[:3] == raw[32:] else None
 
 
 def notify(text):
@@ -105,38 +122,27 @@ def init(*args):
         die(f"уже настроено ({STATE}). Новые ключи сделали бы старые файлы нечитаемыми.")
     if not Path(RCLONE).exists():
         die("нет bin/rclone, как его поставить, написано в README.")
-    app_id = ask("Шаг 1 из 4. App api_id (число) со страницы my.telegram.org/apps:")
-    app_hash = ask("Шаг 2 из 4. App api_hash (длинная строка) с той же страницы:")
-    if not app_id.isdigit() or not re.fullmatch(r"[0-9a-f]{32}", app_hash):
-        die("api_id это число, api_hash это 32 символа 0-9 и a-f.")
+    app_id = ask("Шаг 1 из 4. App api_id (число) со страницы my.telegram.org/apps:",
+                 valid=str.isdigit, error="Это должно быть число.")
+    app_hash = ask("Шаг 2 из 4. App api_hash (длинная строка) с той же страницы:",
+                   valid=re.compile(r"[0-9a-f]{32}").fullmatch, error="Нужны ровно 32 символа: цифры и буквы a-f.")
     if "--recover" in args:
-        text = re.sub(r"[\s-]", "", ask("Ключ с бумаги:")).upper()
-        try:
-            master = base64.b32decode(text + "=" * (-len(text) % 8))
-        except ValueError:
-            master = b""
-        if len(master) != 35 or hashlib.sha256(master[:32]).digest()[:3] != master[32:]:
-            die("ключ введён с ошибкой.")
-        master = master[:32]
+        master = paper_key(ask("Ключ с бумаги:", valid=paper_key, error="В ключе ошибка, проверь по бумаге."))
     else:
         master = secrets.token_bytes(32)
-    password = ask("Шаг 3 из 4. Придумай пароль диска, от 12 символов:", hidden=True)
-    if len(password) < 12:
-        die("пароль короче 12 символов.")
-    if password != ask("Тот же пароль ещё раз:", hidden=True):
-        die("пароли не совпали.")
+    password = ask("Шаг 3 из 4. Придумай пароль диска, от 12 символов. Например, четыре случайных слова:", hidden=True,
+                   valid=lambda text: len(text) >= 12, error="Слишком короткий, нужно от 12 символов.")
+    ask("Тот же пароль ещё раз:", hidden=True, valid=lambda text: text == password, error="Не совпадает с первым.")
 
     if "--recover" not in args:
         paper = base64.b32encode(master + hashlib.sha256(master).digest()[:3]).decode()
         groups = [paper[i:i + 4] for i in range(0, len(paper), 4)]
         lines = "\n".join(" ".join(groups[i:i + 7]) for i in range(0, len(groups), 7))
+        text = ("Шаг 4 из 4. Запиши этот ключ на бумагу. Если потеряешь и пароль, и ключ, файлы не вернёт никто.\n\n"
+                f"{lines}\n\nЗаписал? Введи последние 4 символа ключа:")
         if TEST:
             print(lines, flush=True)
-        else:
-            dialog("Шаг 4 из 4. Запиши этот ключ на бумагу. Если потеряешь и пароль, и ключ, файлы не вернёт никто.\n\n" + lines,
-                   'buttons {"Записал"} default button 1')
-        if ask("Введи последние 4 символа записанного ключа:").upper() != groups[-1]:
-            die("не совпало, ничего не создано. Запусти init ещё раз.")
+        ask(text, valid=lambda answer: answer.upper() == groups[-1], error="Не совпало, сверь с ключом.")
 
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The vault holds the key and the disk cache, so neither lies open on the Mac.
@@ -264,6 +270,8 @@ def open_disk(name="a", *, password=None):
         with open(VAULT / "log", "w") as log:
             process = subprocess.Popen(
                 [RCLONE, "--config", str(conf), "nfsmount", "disk:", str(MOUNT), "--volname", "TelegramDisk",
+                 # macOS locks the file it keeps metadata in. Without this, downloaded files are copied empty.
+                 "--option", "locallocks",
                  "--cache-dir", str(VAULT / f"cache-{name}"), "--vfs-cache-mode", "full", "--vfs-cache-max-size", "40G",
                  "--vfs-cache-min-free-space", "2G", "--vfs-write-back", WRITE_BACK, "--transfers", "2",
                  "--rc", "--rc-addr", f"unix://{SOCK}", "--rc-no-auth"] + (["--read-only"] if name == "b" else []),
@@ -293,6 +301,8 @@ def close(force=True):
         if not force:
             return False
         run("umount", "-f", MOUNT, check=False)
+    if MOUNT.is_dir() and not os.path.ismount(MOUNT) and not any(MOUNT.iterdir()):
+        MOUNT.rmdir()  # an empty folder left behind would take files unencrypted
     rc("core/quit")
     for _ in range(40):
         if rc("rc/noop") is None:
