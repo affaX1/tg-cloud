@@ -1,0 +1,11 @@
+# Used by test.sh: Teldrive keeps "Telegram" in a local folder, no account needed.
+services:
+  teldrive:
+    environment:
+      TELDRIVE_TELEGRAM_BACKEND: filesystem
+      TELDRIVE_TELEGRAM_LOCAL_ROOT: /var/cache/teldrive/images
+    volumes:
+      - telegram:/var/cache/teldrive/images
+
+volumes:
+  telegram:

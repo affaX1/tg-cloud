@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""Encrypted disk stored in two Telegram accounts.
+
+  ./disk init           first setup (init --recover: from the paper key)
+  ./disk link           connect the two accounts after signing in to Teldrive
+  ./disk open [b]       open the disk (b: the second copy, read-only)
+  ./disk close          close it
+  ./disk copy           update the second copy and test both
+  ./disk check          test that both accounts still give the files back
+  ./disk status
+  ./disk restore FILE   restore the parts list from index-*.bin downloaded from a channel
+"""
+import base64, datetime, getpass, gzip, hashlib, hmac, json, os, random, re, secrets
+import subprocess, sys, tempfile, time, urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+STATE = Path(os.environ.get("TGC_STATE", ROOT / "state"))
+MOUNT = Path(os.environ.get("TGC_MOUNT", Path.home() / "TelegramDisk"))
+IDLE_SECONDS = int(os.environ.get("TGC_IDLE", 600))
+TEST = "TGC_TEST" in os.environ
+PART, WRITE_BACK = ("64Mi", "3s") if TEST else ("1Gi", "30s")
+RCLONE = str(ROOT / "bin" / "rclone")
+CONF, ENV, SOCK = STATE / "rclone.conf", STATE / "env", STATE / "rc.sock"
+IMAGE, VAULT = STATE / "vault.sparsebundle", STATE / "vault"
+KEEP_DAYS = 30
+
+
+def die(text):
+    sys.exit("Ошибка: " + text)
+
+
+def run(*args, **kw):
+    kw.setdefault("check", True)
+    return subprocess.run([str(a) for a in args], **kw)
+
+
+def rclone(*args, **kw):
+    return run(RCLONE, "--config", CONF, *args, **kw)
+
+
+def compose(*args, **kw):
+    files = ["-f", ROOT / "compose.yaml"] + (["-f", ROOT / "compose.test.yaml"] if TEST else [])
+    return run("docker", "compose", "--progress", "quiet", "-p", "tg-cloud-test" if TEST else "tg-cloud", "--env-file", ENV, *files, *args, **kw)
+
+
+def sql(text):
+    return compose("exec", "-T", "postgres", "psql", "-U", "teldrive", "-qAtv", "ON_ERROR_STOP=1",
+                   input=text, capture_output=True, text=True).stdout.strip()
+
+
+def secret(prompt):
+    return getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+
+
+def notify(text):
+    run("osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "Диск Telegram"',
+        "-e", "end run", text, check=False, capture_output=True)
+
+
+def derive(master, label):
+    """Every key comes from the one written on paper. The server only ever gets derived ones."""
+    return hmac.new(master, label.encode(), hashlib.sha256).digest()
+
+
+def b64(raw):
+    return base64.b64encode(raw).decode()
+
+
+def obscure(text):
+    return run(RCLONE, "obscure", "-", input=text, capture_output=True, text=True).stdout.strip()
+
+
+def api_url():
+    return "http://127.0.0.1:" + re.search(r"^PORT=(\d+)$", ENV.read_text(), re.M).group(1)
+
+
+def start_server():
+    compose("up", "-d", "--quiet-pull")
+    for _ in range(60):
+        try:
+            urllib.request.urlopen(api_url() + "/health/ready", timeout=2).close()
+            return
+        except OSError:
+            time.sleep(1)
+    die("Teldrive не запустился, смотри: docker compose -p tg-cloud logs teldrive")
+
+
+# --- setup
+
+def init(*args):
+    if ENV.exists():
+        die(f"уже настроено ({STATE}). Новые ключи сделали бы старые файлы нечитаемыми.")
+    if not Path(RCLONE).exists():
+        die("нет bin/rclone, как его поставить, написано в README.")
+    print("Свои api_id и api_hash: https://my.telegram.org → API development tools")
+    app_id, app_hash = input("api_id: ").strip(), secret("api_hash (не показывается): ").strip()
+    if not app_id.isdigit() or not re.fullmatch(r"[0-9a-f]{32}", app_hash):
+        die("api_id это число, api_hash это 32 символа 0-9 и a-f.")
+    if "--recover" in args:
+        text = re.sub(r"[\s-]", "", secret("Ключ с бумаги: ")).upper()
+        try:
+            master = base64.b32decode(text + "=" * (-len(text) % 8))
+        except ValueError:
+            master = b""
+        if len(master) != 35 or hashlib.sha256(master[:32]).digest()[:3] != master[32:]:
+            die("ключ введён с ошибкой.")
+        master = master[:32]
+    else:
+        master = secrets.token_bytes(32)
+    password = secret("Придумай пароль диска (от 12 символов): ")
+    if len(password) < 12:
+        die("пароль короче 12 символов.")
+    if password != secret("Ещё раз: "):
+        die("пароли не совпали.")
+
+    if "--recover" not in args:
+        paper = base64.b32encode(master + hashlib.sha256(master).digest()[:3]).decode()
+        groups = [paper[i:i + 4] for i in range(0, len(paper), 4)]
+        print("\nЗапиши на бумагу. Без этого ключа и пароля файлы не вернёт никто:\n")
+        for i in range(0, len(groups), 7):
+            print("   " + " ".join(groups[i:i + 7]))
+        if input("\nВведи последние 4 символа ключа: ").strip().upper() != groups[-1]:
+            die("не совпало, ничего не создано. Запусти init ещё раз.")
+
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # The vault holds the key and the disk cache, so neither lies open on the Mac.
+    run("hdiutil", "create", "-quiet", "-size", "100g", "-type", "SPARSEBUNDLE", "-fs", "APFS", "-volname",
+        "tg-vault", "-encryption", "AES-256", "-stdinpass", IMAGE, input=password.encode())
+    attach_vault(password)
+    try:
+        (VAULT / "key").write_bytes(master)
+        (VAULT / ".metadata_never_index").touch()
+    finally:
+        run("hdiutil", "detach", "-quiet", VAULT)
+    ENV.write_text("\n".join([
+        f"PORT={os.environ.get('TGC_PORT', 8791)}", f"DB_PASSWORD={secrets.token_hex(24)}",
+        f"SIGNING_KEY={derive(master, 'signing').hex()}", f"DATA_KEY={b64(derive(master, 'data'))}",
+        f"APP_ID={app_id}", f"APP_HASH={app_hash}", ""]))
+    (STATE / "index-key").write_text(derive(master, "index").hex())
+    start_server()
+    print(f"\nГотово. Открой {api_url()}, войди первым аккаунтом Telegram, выйди, войди вторым.\nПотом: ./disk link")
+
+
+def link():
+    start_server()
+    users = [row.split("|", 1) for row in sql(
+        "SELECT user_id, coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()]
+    if len(users) != 2:
+        die(f"в Teldrive вошло аккаунтов: {len(users)}, нужно 2. Войди на {api_url()}")
+    conf, index_key = "", obscure((STATE / "index-key").read_text())
+    for name, (user_id, _) in zip("ab", users):
+        key = "tdk_" + secrets.token_urlsafe(32)
+        sql(f"""BEGIN; DELETE FROM teldrive.api_keys WHERE user_id = {int(user_id)} AND name = 'tg-cloud';
+            INSERT INTO teldrive.api_keys (user_id, name, key_prefix, secret_hash)
+            VALUES ({int(user_id)}, 'tg-cloud', '{key[:16]}', '\\x{hashlib.sha256(key.encode()).hexdigest()}'); COMMIT;""")
+        conf += (f"[{name}]\ntype = teldrive\napi_host = {api_url()}\napi_key = {key}\nchunk_size = {PART}\n\n"
+                 f"[index-{name}]\ntype = crypt\nremote = {name}:index\npassword = {index_key}\n"
+                 "filename_encryption = off\ndirectory_name_encryption = false\n\n")
+    CONF.write_text(conf)
+    for name, (_, title) in zip("ab", users):
+        rclone("mkdir", f"{name}:data")
+        print(f"{'Основной' if name == 'a' else 'Вторая копия'}: {title}")
+    print("Подключено. Дальше: ./disk open")
+
+
+# --- the disk
+
+def attach_vault(password):
+    VAULT.mkdir(exist_ok=True)
+    result = run("hdiutil", "attach", "-quiet", "-nobrowse", "-stdinpass", "-mountpoint", VAULT, IMAGE,
+                 input=password.encode(), check=False)
+    if result.returncode:
+        die("хранилище не открылось. Скорее всего, неверный пароль.")
+
+
+def rc(command):
+    result = run(RCLONE, "rc", "--unix-socket", SOCK, command, check=False, capture_output=True, text=True)
+    return json.loads(result.stdout) if result.returncode == 0 else None
+
+
+def pending():
+    cache = (rc("vfs/stats") or {}).get("diskCache") or {}
+    return cache.get("uploadsInProgress", 0) + cache.get("uploadsQueued", 0)
+
+
+def drop_unfinished_uploads(name):
+    """Encryption is different on every attempt, so parts of an interrupted upload cannot be continued."""
+    key = re.search(rf"^\[{name}\]\n(?:.+\n)*?api_key = (.+)$", CONF.read_text(), re.M).group(1)
+
+    def call(method, path):
+        request = urllib.request.Request(api_url() + "/api/v1/uploads" + path, method=method,
+                                         headers={"X-Api-Key": key})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read()
+    for upload in json.loads(call("GET", "?state=open&limit=200"))["items"]:
+        call("DELETE", "/" + upload["id"])
+
+
+def open_disk(name="a"):
+    if name not in ("a", "b"):
+        die("можно открыть a или b.")
+    if not CONF.exists():
+        die("сначала ./disk init и ./disk link")
+    if os.path.ismount(MOUNT):
+        return print(f"Уже открыт: {MOUNT}")
+    MOUNT.mkdir(exist_ok=True)
+    if any(MOUNT.iterdir()):
+        die(f"папка {MOUNT} не пустая.")
+    if VAULT.is_dir() and os.path.ismount(VAULT):
+        close()
+    password = secret("Пароль диска: ")
+    # Gives the space of already uploaded files back to the Mac.
+    run("hdiutil", "compact", IMAGE, "-quiet", "-stdinpass", "-batteryallowed", input=password.encode(),
+        check=False, capture_output=True)
+    attach_vault(password)
+    try:
+        start_server()
+        master = (VAULT / "key").read_bytes()
+        if name == "a":
+            drop_unfinished_uploads(name)
+        # A file, not environment variables: rclone names its cache after overridden settings, and a
+        # new name on every start would strand files that were not uploaded yet.
+        conf = VAULT / "rclone.conf"
+        conf.write_text(CONF.read_text() + f"[disk]\ntype = crypt\nremote = {name}:data\n"
+                        f"password = {obscure(derive(master, 'files').hex())}\n"
+                        f"password2 = {obscure(derive(master, 'salt').hex())}\n")
+        SOCK.unlink(missing_ok=True)
+        with open(VAULT / "log", "w") as log:
+            process = subprocess.Popen(
+                [RCLONE, "--config", str(conf), "nfsmount", "disk:", str(MOUNT), "--volname", "TelegramDisk",
+                 "--cache-dir", str(VAULT / f"cache-{name}"), "--vfs-cache-mode", "full", "--vfs-cache-max-size", "40G",
+                 "--vfs-cache-min-free-space", "2G", "--vfs-write-back", WRITE_BACK, "--transfers", "2",
+                 "--rc", "--rc-addr", f"unix://{SOCK}", "--rc-no-auth"] + (["--read-only"] if name == "b" else []),
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for _ in range(60):
+            if os.path.ismount(MOUNT):
+                break
+            if process.poll() is not None:
+                break
+            time.sleep(0.5)
+        if not os.path.ismount(MOUNT):
+            die("диск не подключился:\n" + (VAULT / "log").read_text()[-1500:])
+    except BaseException:
+        close()
+        raise
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch"], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(f"Открыт: {MOUNT}" + (" (вторая копия, только чтение)" if name == "b" else ""))
+    if not TEST:
+        run("open", MOUNT, check=False)
+
+
+def close(force=True):
+    """Returns False when a file is in use and force is off."""
+    left = pending()
+    if os.path.ismount(MOUNT) and run("umount", MOUNT, check=False, capture_output=True).returncode:
+        if not force:
+            return False
+        run("umount", "-f", MOUNT, check=False)
+    rc("core/quit")
+    for _ in range(40):
+        if rc("rc/noop") is None:
+            break
+        time.sleep(0.25)
+    if VAULT.is_dir() and os.path.ismount(VAULT):
+        if run("hdiutil", "detach", "-quiet", VAULT, check=False).returncode:
+            run("hdiutil", "detach", "-quiet", "-force", VAULT)
+    print("Закрыт." + (f" Не загружено файлов: {left}. Они лежат зашифрованными и загрузятся после открытия." if left else ""))
+    return True
+
+
+def watch():
+    """Closes the disk after sleep, or after IDLE_SECONDS without keyboard, mouse and transfers."""
+    wall, mono, checked, moved = time.time(), time.monotonic(), 0, None
+    while os.path.ismount(MOUNT):
+        time.sleep(2)
+        now_wall, now_mono = time.time(), time.monotonic()
+        if (now_wall - wall) - (now_mono - mono) > 5:  # the monotonic clock stands still in sleep
+            close()
+            return notify("Мак засыпал, диск закрыт.")
+        wall, mono = now_wall, now_mono
+        if now_mono - checked < 30:
+            continue
+        checked, before, moved = now_mono, moved, (rc("core/stats") or {}).get("bytes")
+        idle = re.search(r'"HIDIdleTime" = (\d+)', run("ioreg", "-c", "IOHIDSystem", capture_output=True, text=True).stdout)
+        if idle and int(idle.group(1)) / 1e9 > IDLE_SECONDS and moved == before and not pending() and close(force=False):
+            return notify("Долго не пользовались, диск закрыт.")
+
+
+# --- the second copy
+
+def copy():
+    start_server()
+    if not rclone("lsf", "a:data", capture_output=True).stdout and rclone("lsf", "b:data", capture_output=True).stdout:
+        die("основной аккаунт пуст, а во второй копии есть файлы. Ничего не меняю.")
+    if pending():
+        print(f"Ещё не загружено файлов: {pending()}. Они попадут только в следующую копию.")
+    today = datetime.date.today()
+    # Encrypted bytes go across as they are: no key needed. Deleted files wait in trash.
+    rclone("sync", "a:data", "b:data", "--backup-dir", f"b:trash/{today}", "--checksum", "--transfers", "2",
+           "--multi-thread-streams", "0", "--stats-one-line", "--stats", "10s", "-v" if TEST else "--progress")
+    with tempfile.TemporaryDirectory(dir=STATE) as folder:
+        dump = Path(folder) / f"index-{datetime.datetime.now():%Y-%m-%d-%H%M%S}.sql.gz"
+        text = compose("exec", "-T", "postgres", "pg_dump", "-U", "teldrive", "--clean", "--if-exists", capture_output=True).stdout
+        dump.write_bytes(gzip.compress(text))
+        for name in "ab":
+            rclone("copy", dump, f"index-{name}:")
+    if not check():
+        sys.exit(1)
+    for name in "ab":
+        rclone("delete", f"index-{name}:", "--min-age", f"{KEEP_DAYS}d")
+    rclone("mkdir", "b:trash")
+    for day in rclone("lsf", "--dirs-only", "b:trash", capture_output=True, text=True).stdout.split():
+        if datetime.date.fromisoformat(day.rstrip("/")) < today - datetime.timedelta(days=KEEP_DAYS):
+            rclone("purge", f"b:trash/{day}")
+
+
+def check():
+    """Downloads a random piece of up to 5 files from both accounts and compares them."""
+    rows = rclone("lsf", "-R", "--files-only", "--format", "sp", "b:data", capture_output=True, text=True).stdout.splitlines()
+    bad = {}
+    for row in random.sample(rows, min(5, len(rows))):
+        size, path = row.split(";", 1)
+        piece = ["--offset", random.randrange(max(1, int(size) - 2**20)), "--count", 2**20]
+        got = {name: rclone("cat", f"{name}:data/{path}", *piece, "--retries", "1", "--low-level-retries", "3",
+                            check=False, capture_output=True) for name in "ab"}
+        failed = [name for name in "ab" if got[name].returncode or (not got[name].stdout and int(size))]
+        for name in failed:
+            bad[name] = "не отдаёт файлы"
+        if not failed and got["a"].stdout != got["b"].stdout:
+            bad["ab"] = "копии отличаются (если менял файлы после копии, сначала ./disk copy)"
+    title = {"a": "Основной аккаунт", "b": "Вторая копия", "ab": "Проверка"}
+    for name, text in bad.items():
+        print(f"ВНИМАНИЕ. {title[name]}: {text}")
+        notify(f"{title[name]}: {text}")
+    if not bad:
+        print(f"Оба аккаунта отвечают. Файлов в копии: {len(rows)}, проверено: {min(5, len(rows))}.")
+    return not bad
+
+
+def status():
+    is_open = os.path.ismount(MOUNT)
+    print(f"Диск: {'открыт, ' + str(MOUNT) if is_open else 'закрыт'}")
+    if is_open:
+        print(f"Ждут загрузки: {pending()}")
+    for name, title in (("a", "Основной"), ("b", "Вторая копия")):
+        size = json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout)
+        print(f"{title}: файлов {size['count']}, {size['bytes'] / 1e9:.2f} ГБ")
+
+
+def restore(file):
+    """The index file is decrypted by rclone, so it must keep its name from the channel."""
+    file = Path(file).resolve()
+    env = dict(os.environ, RCLONE_CONFIG_LOCAL_TYPE="crypt", RCLONE_CONFIG_LOCAL_REMOTE=str(file.parent),
+               RCLONE_CONFIG_LOCAL_PASSWORD=obscure((STATE / "index-key").read_text()),
+               RCLONE_CONFIG_LOCAL_FILENAME_ENCRYPTION="off", RCLONE_CONFIG_LOCAL_DIRECTORY_NAME_ENCRYPTION="false")
+    dump = gzip.decompress(run(RCLONE, "cat", "local:" + file.name[:-len(".bin")], env=env, capture_output=True).stdout)
+    if not TEST and input("Заменить текущий список частей этим? (да): ").strip().lower() != "да":
+        die("отменено.")
+    compose("stop", "teldrive")
+    compose("exec", "-T", "postgres", "psql", "-U", "teldrive", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null", input=dump)
+    start_server()
+    print("Список частей восстановлен. Дальше: ./disk link")
+
+
+COMMANDS = {"init": init, "link": link, "open": open_disk, "close": close, "copy": copy, "check": check,
+            "status": status, "restore": restore, "_watch": watch}
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
+        sys.exit(__doc__)
+    try:
+        if COMMANDS[sys.argv[1]](*sys.argv[2:]) is False:
+            sys.exit(1)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr if isinstance(error.stderr, str) else (error.stderr or b"").decode(errors="replace")
+        die(f"команда не сработала: {Path(error.cmd[0]).name} {error.cmd[1] if len(error.cmd) > 1 else ''}\n{detail[-1500:]}")

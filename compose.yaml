@@ -1,0 +1,46 @@
+# Settings come from state/env, written by `./disk init`.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: teldrive
+      POSTGRES_USER: teldrive
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U teldrive"]
+      interval: 2s
+      retries: 30
+
+  teldrive:
+    # The disk script writes to this version's database: test before changing it.
+    image: ghcr.io/tgdrive/teldrive:2.0.21@sha256:136fd40b99dede64683d21205f4f36679db9e265a6fc733b38548e98ced435d5
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT}:8080"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TELDRIVE_HTTP_ADDRESS: 0.0.0.0:8080
+      TELDRIVE_DATABASE_URL: postgres://teldrive:${DB_PASSWORD}@postgres:5432/teldrive?sslmode=disable
+      TELDRIVE_SECURITY_SIGNING_KEY: ${SIGNING_KEY}
+      TELDRIVE_SECURITY_DATA_KEY: ${DATA_KEY}
+      # Telegram requires each app to use its own id; Teldrive's default poses as Telegram Web.
+      TELDRIVE_TELEGRAM_APP_ID: ${APP_ID}
+      TELDRIVE_TELEGRAM_APP_HASH: ${APP_HASH}
+      TELDRIVE_TELEGRAM_DEVICE_MODEL: tg-cloud
+      TELDRIVE_TELEGRAM_SYSTEM_VERSION: Linux
+      TELDRIVE_TELEGRAM_APP_VERSION: "1.0"
+      TELDRIVE_TELEGRAM_LANGUAGE_PACK: ""
+      TELDRIVE_TELEGRAM_RATE_LIMIT: "true"
+      # Names are already encrypted on the Mac. Kept so index-*.bin can be found in the channel by hand.
+      TELDRIVE_TELEGRAM_RANDOMIZE_PART_NAMES: "false"
+      TELDRIVE_TELEGRAM_CHANNEL_NAME_PREFIX: storage
+
+volumes:
+  db:
