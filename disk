@@ -11,8 +11,8 @@
   ./disk web            open the disk's page in the browser
   ./disk restore FILE   restore the parts list from index-*.bin downloaded from a channel
 """
-import base64, datetime, gzip, hashlib, hmac, http.server, json, mimetypes, os, random, re, secrets
-import subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import base64, contextlib, datetime, errno, gzip, hashlib, hmac, http.server, itertools, json, mimetypes, os, random, re, secrets
+import shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -21,6 +21,7 @@ MOUNT = Path(os.environ.get("TGC_MOUNT", Path.home() / "TelegramDisk"))
 IDLE_SECONDS = int(os.environ.get("TGC_IDLE", 600))
 TEST = "TGC_TEST" in os.environ
 PART, WRITE_BACK = ("64Mi", "3s") if TEST else ("1Gi", "30s")
+PARTS = ("512Mi", "1Gi", "2000Mi")  # Telegram takes no more than 2000 MiB in one file (4000 with Premium, which Teldrive cannot use)
 RCLONE = str(ROOT / "bin" / "rclone")
 CONF, ENV, SOCK = STATE / "rclone.conf", STATE / "env", STATE / "rc.sock"
 IMAGE, VAULT = STATE / "vault.sparsebundle", STATE / "vault"
@@ -179,6 +180,11 @@ def accounts():
     return re.findall(r"^\[([ab])\]$", CONF.read_text(), re.M)
 
 
+def part_size():
+    found = CONF.exists() and re.search(r"^chunk_size = (\w+)$", CONF.read_text(), re.M)
+    return found.group(1) if found else PART
+
+
 def link():
     if VAULT.is_dir() and os.path.ismount(VAULT):
         die("lock the disk first: ./disk close")
@@ -187,13 +193,13 @@ def link():
         "SELECT user_id, coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()]
     if len(users) not in (1, 2):
         die(f"accounts signed in to Teldrive: {len(users)}, 1 or 2 are needed. Sign in at {api_url()}")
-    conf, index_key = "", obscure((STATE / "index-key").read_text())
+    conf, index_key, part = "", obscure((STATE / "index-key").read_text()), part_size()
     for name, (user_id, _) in zip("ab", users):
         key = "tdk_" + secrets.token_urlsafe(32)
         sql(f"""BEGIN; DELETE FROM teldrive.api_keys WHERE user_id = {int(user_id)} AND name = 'tg-cloud';
             INSERT INTO teldrive.api_keys (user_id, name, key_prefix, secret_hash)
             VALUES ({int(user_id)}, 'tg-cloud', '{key[:16]}', '\\x{hashlib.sha256(key.encode()).hexdigest()}'); COMMIT;""")
-        conf += (f"[{name}]\ntype = teldrive\napi_host = {api_url()}\napi_key = {key}\nchunk_size = {PART}\n\n"
+        conf += (f"[{name}]\ntype = teldrive\napi_host = {api_url()}\napi_key = {key}\nchunk_size = {part}\n\n"
                  f"[index-{name}]\ntype = crypt\nremote = {name}:index\npassword = {index_key}\n"
                  "filename_encryption = off\ndirectory_name_encryption = false\n\n")
     CONF.write_text(conf)
@@ -215,8 +221,8 @@ def attach_vault(password):
         die("the disk did not unlock. Most likely the password is wrong.")
 
 
-def rc(command):
-    result = run(RCLONE, "rc", "--unix-socket", SOCK, command, check=False, capture_output=True, text=True)
+def rc(command, *parameters):
+    result = run(RCLONE, "rc", "--unix-socket", SOCK, "--timeout", "1h", command, *parameters, check=False, capture_output=True, text=True)
     return json.loads(result.stdout) if result.returncode == 0 else None
 
 
@@ -225,17 +231,18 @@ def pending():
     return cache.get("uploadsInProgress", 0) + cache.get("uploadsQueued", 0)
 
 
+def teldrive(name, method, path, body=None):
+    key = re.search(rf"^\[{name}\]\n(?:.+\n)*?api_key = (.+)$", CONF.read_text(), re.M).group(1)
+    request = urllib.request.Request(api_url() + "/api/v1" + path, method=method, data=json.dumps(body).encode() if body else None,
+                                     headers={"X-Api-Key": key, "Content-Type": "application/json", "Idempotency-Key": secrets.token_hex(16)})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read()
+
+
 def drop_unfinished_uploads(name):
     """Encryption is different on every attempt, so parts of an interrupted upload cannot be continued."""
-    key = re.search(rf"^\[{name}\]\n(?:.+\n)*?api_key = (.+)$", CONF.read_text(), re.M).group(1)
-
-    def call(method, path):
-        request = urllib.request.Request(api_url() + "/api/v1/uploads" + path, method=method,
-                                         headers={"X-Api-Key": key})
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return response.read()
-    for upload in json.loads(call("GET", "?state=open&limit=200"))["items"]:
-        call("DELETE", "/" + upload["id"])
+    for upload in json.loads(teldrive(name, "GET", "/uploads?state=open&limit=200"))["items"]:
+        teldrive(name, "DELETE", "/uploads/" + upload["id"])
 
 
 def open_disk(name="a", *, password=None):
@@ -420,14 +427,59 @@ def restore(file):
 
 # --- the page in the browser
 
-SERVICE_FILE = re.compile(r"(^|/)(\._[^/]*|\.DS_Store|\.trash)$")  # macOS keeps its own notes in these, the page its trash
+# macOS keeps its own notes in the first two, the page its trash and its notes in the others.
+SERVICE_FILE = re.compile(r"(^|/)(\._[^/]*|\.DS_Store|\.trash|\.telegram-disk\.json(\.new|\.touch)?)$")
 TRASH = MOUNT / ".trash"
 PICTURES = threading.Semaphore(3)
+NOTES, NOTES_LOCK = MOUNT / ".telegram-disk.json", threading.RLock()  # on the disk: encrypted, and not lost with this Mac
+
+
+def place(path):
+    return str(path.resolve().relative_to(MOUNT.resolve()))
+
+
+def notes():
+    """covers: is the picture hidden until a click? The nearest folder decides, "" is the whole disk."""
+    empty = {"bookmarks": [], "shared": [], "covers": {}}  # "shared": [{"path", "to", "time"}]
+    return dict(empty, **json.loads(NOTES.read_text())) if NOTES.exists() else empty
+
+
+def save_notes(kept):
+    fresh = NOTES.with_name(NOTES.name + ".new")
+    fresh.write_text(json.dumps(kept, ensure_ascii=False))
+    fresh.replace(NOTES)
+
+
+def follow(old, new):
+    """Bookmarks and covers go with a moved file or folder, to the trash and back too. shortcut: not when it is moved in Finder."""
+    def moved(path):
+        return new + path[len(old):] if (path + "/").startswith(old + "/") else path
+    with NOTES_LOCK:
+        kept = notes()
+        fresh = {"bookmarks": [moved(path) for path in kept["bookmarks"]],
+                 "shared": [dict(entry, path=moved(entry["path"])) for entry in kept["shared"]],
+                 "covers": {moved(path): on for path, on in kept["covers"].items()}}
+        if fresh != kept:
+            save_notes(fresh)
+
+
+def about(path):
+    """One bookmark or sent file, or None when it is gone."""
+    item = MOUNT / path
+    if path.startswith(".trash/") or not item.exists():
+        return None
+    info = item.stat()
+    return {"name": item.name, "within": path.rpartition("/")[0], "folder": item.is_dir(), "size": info.st_size, "time": info.st_mtime}
 
 
 def listing(folder):
-    entries = [(entry, entry.stat()) for entry in os.scandir(folder) if not SERVICE_FILE.search(entry.name)]
-    return [{"name": entry.name, "folder": entry.is_dir(), "size": info.st_size, "time": info.st_mtime} for entry, info in entries]
+    found = []
+    for entry in os.scandir(folder):
+        if not SERVICE_FILE.search(entry.name):
+            with contextlib.suppress(FileNotFoundError):  # gone since the folder was read
+                info = entry.stat()
+                found.append({"name": entry.name, "folder": entry.is_dir(), "size": info.st_size, "time": info.st_mtime})
+    return found
 
 
 def every_file(folder=MOUNT, within=""):
@@ -446,6 +498,32 @@ def move(path, to):
         raise FileExistsError(to.name)
     to.parent.mkdir(parents=True, exist_ok=True)
     os.rename(path, to)
+    follow(place(path), place(to))
+
+
+def duplicate(path, to):
+    """Telegram copies the parts itself, nothing is downloaded. A taken name becomes "name copy", as in Finder."""
+    source = place(path)
+    waiting = [item["name"] for item in (rc("vfs/queue") or {}).get("queue") or []]
+    if any((name + "/").startswith(source + "/") for name in waiting):
+        raise BlockingIOError(errno.EAGAIN, f"“{path.name}” is still uploading. Copy it when that is done.")
+    names, stem, suffix = set(os.listdir(to.parent)), to.stem, to.suffix
+    if path.is_dir():
+        stem, suffix = to.name, ""
+    for n in itertools.count(1):
+        if to.name not in names:
+            break
+        to = to.with_name(f"{stem} copy{f' {n}' if n > 1 else ''}{suffix}")
+    # The mount and this copy use the same remote, so the file name is encrypted the same way.
+    done = rc("sync/copy", f"srcFs=disk:{source}", f"dstFs=disk:{place(to)}", "createEmptySrcDirs=true") if path.is_dir() else \
+        rc("operations/copyfile", "srcFs=disk:", f"srcRemote={source}", "dstFs=disk:", f"dstRemote={place(to)}")
+    within = place(to.parent)
+    rc("vfs/refresh", *([] if within == "." else [f"dir={within}"]))
+    touch = to.with_name(NOTES.name + ".touch")  # macOS remembers the list of a folder for seconds, its own change there makes it look again
+    touch.touch()
+    touch.unlink(missing_ok=True)
+    if done is None:
+        raise OSError(errno.EIO, "the copy did not finish")
 
 
 def trash(path):
@@ -478,14 +556,78 @@ def restore_from_trash(box):
     run("rm", "-rf", TRASH / box)  # not rmtree: macOS removes ._ files by itself, and rmtree fails on what is gone
 
 
-def picture(path, side):
+SHARE = """
+ObjC.import('AppKit')
+function run([to, ...paths]) {
+  const items = $(paths.map(path => $.NSURL.fileURLWithPath(path)))
+  const ways = ObjC.unwrap($.NSSharingService.sharingServicesForItems(items)), title = way => ObjC.unwrap(way.title)
+  if (!to) return JSON.stringify(ways.map(title))
+  const way = ways.find(way => title(way) === to), end = text => () => { console.log(text); $.NSApplication.sharedApplication.terminate(null) }
+  ObjC.registerSubclass({ name: 'Ending', methods: {
+    'sharingService:didShareItems:': { types: ['void', ['id', 'id']], implementation: end('sent') },
+    'sharingService:didFailToShareItems:error:': { types: ['void', ['id', 'id', 'id']], implementation: end('stopped') },
+  } })
+  const app = $.NSApplication.sharedApplication
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
+  way.delegate = $.Ending.alloc.init
+  way.performWithItems(items)
+  app.activateIgnoringOtherApps(true)
+  app.run
+}"""
+
+
+def share(paths, to=""):
+    """The share menu of macOS. Without `to`: what it offers for these files. True once macOS says they were sent."""
+    done = run("osascript", "-l", "JavaScript", "-e", SHARE, to, *paths, capture_output=True, text=True, timeout=1800 if to else 30)
+    if not to:
+        return json.loads(done.stdout)
+    sent = bool(re.search("^sent$", done.stdout + done.stderr, re.M))
+    if sent and os.access(MOUNT, os.W_OK):
+        with NOTES_LOCK:
+            kept = notes()
+            kept["shared"] += [{"path": place(path), "to": to, "time": time.time()} for path in paths]
+            save_notes(kept)
+    return sent
+
+
+def storage():
+    """What the Storage page shows besides the files themselves."""
+    channels = json.loads(teldrive("a", "GET", "/storage/stats"))["channels"]
+    return {"parts": sum(channel["partCount"] for channel in channels), "stored": sum(channel["storedBytes"] for channel in channels),
+            "channels": [channel["name"] for channel in channels], "trash": sum(item["size"] for item in every_file(TRASH)) if TRASH.is_dir() else 0,
+            "cache": ((rc("vfs/stats") or {}).get("diskCache") or {}).get("bytesUsed", 0), "free": shutil.disk_usage(STATE).free}
+
+
+PDF = """
+ObjC.import('Quartz'); ObjC.import('AppKit')
+function run([path, page, side, out]) {
+  const pdf = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(path))
+  if (pdf.isNil()) return 0
+  if (out) {
+    const image = pdf.pageAtIndex(+page).thumbnailOfSizeForBox($.NSMakeSize(+side, +side), $.kPDFDisplayBoxCropBox)
+    $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation).representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, $()).writeToFileAtomically(out, true)
+  }
+  return pdf.pageCount
+}"""
+
+
+def pdf(*args):
+    """The number of pages. With a page, a size and a file: draws that page too."""
+    return int(run("osascript", "-l", "JavaScript", "-e", PDF, *args, capture_output=True, text=True, timeout=120).stdout or 0)
+
+
+def picture(path, side, page=None):
     """A small JPEG made by macOS, kept in the vault: the photo itself comes from Telegram only once."""
     info = path.stat()
+    side = f"{side}-{page}" if page else side
     small = VAULT / "pictures" / f"{hashlib.sha256(f'{path}|{info.st_size}|{info.st_mtime}'.encode()).hexdigest()}-{side}.jpg"
     if not small.exists():  # shortcut: never cleaned up, about 30 KB per photo; prune when a vault holds 100 000 of them
         small.parent.mkdir(exist_ok=True)
         with PICTURES:
-            run("sips", "-s", "format", "jpeg", "-Z", side, path, "--out", small, capture_output=True, timeout=120)
+            if page:
+                pdf(path, page, side.partition("-")[0], small)
+            else:
+                run("sips", "-s", "format", "jpeg", "-Z", side, path, "--out", small, capture_output=True, timeout=120)
     return small
 
 
@@ -535,6 +677,11 @@ class Panel:
         if state["open"]:
             state["readOnly"] = bool(os.statvfs(MOUNT).f_flag & os.ST_RDONLY)
             state["items"] = listing(folder)
+            kept = notes()
+            state["covers"] = kept["covers"]
+            state["bookmarks"] = [item for item in map(about, kept["bookmarks"]) if item]
+            state["shared"] = [dict(about(entry["path"]) or {"name": entry["path"].rpartition("/")[2], "within": "", "gone": True},
+                                    to=entry["to"], time=entry["time"]) for entry in kept["shared"]]
             state["queue"] = {item["name"]: item["tries"] for item in (rc("vfs/queue") or {}).get("queue") or []
                               if not SERVICE_FILE.search(item["name"])}
             state["moving"] = {item["name"]: {"bytes": item.get("bytes", 0), "eta": item.get("eta")}
@@ -607,28 +754,65 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(200, dict(self.panel.state(path), key=self.file_key))
         if route == ("POST", "/api/do") and query.get("action") in Panel.ACTIONS:
             return self.answer(202 if self.panel.do(query["action"]) else 409, {})
+        if route == ("GET", "/api/channels"):
+            return self.answer(200, {"channels": json.loads(teldrive("a", "GET", "/channels"))["items"],
+                                     "bots": int(sql("SELECT count(*) FROM teldrive.bots;")), "part": part_size()})
+        if route == ("POST", "/api/part") and query.get("size") in PARTS:  # the disk reads this when it is unlocked
+            CONF.write_text(re.sub(r"^chunk_size = .+$", f"chunk_size = {query['size']}", CONF.read_text(), flags=re.M))
+            return self.answer(200, {})
+        if route == ("POST", "/api/channels"):  # with an id: new files go there from now on; without: makes a private channel
+            teldrive("a", "POST", f"/channels/{int(query['id'])}/select" if "id" in query else "/channels", {"name": query.get("name", "")})
+            return self.answer(200, {})
         if not os.path.ismount(MOUNT):
             return self.answer(409, {"error": "The disk is locked."})
         if route == ("GET", "/api/all"):
             return self.answer(200, every_file())
         if route == ("GET", "/api/trash"):
             return self.answer(200, trashed())
+        if route == ("GET", "/api/folders"):
+            return self.answer(200, [item for item in listing(path) if item["folder"]])
+        if route == ("GET", "/api/storage"):
+            return self.answer(200, storage())
+        if route == ("POST", "/api/share"):
+            paths = [self.inside(text) for text in json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 2**20)))]
+            if not paths or not all(item and item != MOUNT.resolve() and item.exists() for item in paths):
+                return self.answer(400, {"error": "There is no such place on the disk."})
+            return self.answer(200, share(paths, query.get("way", "")))
         if route == ("POST", "/api/restore"):
             restore_from_trash(query.get("id"))
         elif route == ("POST", "/api/empty"):
             run("rm", "-rf", TRASH)
+        elif route == ("POST", "/api/forget"):
+            with NOTES_LOCK:
+                kept = notes()
+                save_notes(dict(kept, shared=[entry for entry in kept["shared"] if str(entry["time"]) != query.get("time")]))
+        elif route == ("POST", "/api/cover") and path.exists():
+            with NOTES_LOCK:
+                kept, where = notes(), "" if path == MOUNT.resolve() else place(path)
+                covers = {item: on for item, on in kept["covers"].items() if not where or not (item + "/").startswith(where + "/")}
+                save_notes(dict(kept, covers=dict(covers, **{where: "off" not in query})))
         elif path == MOUNT.resolve() or TRASH.resolve() in (path, to) or TRASH.resolve() in to.parents:
             return self.answer(400, {"error": "There is no such place on the disk."})
         elif route == ("GET", "/api/file"):
             return self.send_file(path, "download" in query)
         elif route == ("GET", "/api/picture"):
-            return self.send_file(picture(path, 1600 if query.get("size") == "large" else 400))
+            page = query.get("page", "")
+            return self.send_file(picture(path, 1600 if query.get("size") == "large" else 400, page if page.isdecimal() else None))
+        elif route == ("GET", "/api/pages"):
+            return self.answer(200, pdf(path))
         elif route == ("PUT", "/api/file"):
             return self.receive(path)
         elif route == ("POST", "/api/folder"):
             path.mkdir()
         elif route == ("POST", "/api/move") and to != MOUNT.resolve():
             move(path, to)
+        elif route == ("POST", "/api/copy") and path not in to.parents:
+            duplicate(path, to)
+        elif route == ("POST", "/api/bookmark"):
+            with NOTES_LOCK:
+                kept = notes()
+                others = [item for item in kept["bookmarks"] if item != place(path)]
+                save_notes(dict(kept, bookmarks=others + [place(path)] * ("off" not in query)))
         elif route == ("POST", "/api/trash"):
             trash(path)
         elif route == ("POST", "/api/open"):
@@ -648,6 +832,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         left = int(self.headers.get("Content-Length", -1))
         if left < 0 or path.name.startswith("._"):
             return self.answer(400, {"error": "This file cannot be added."})
+        path.parent.mkdir(parents=True, exist_ok=True)
         file = open(path, "xb")
         try:
             with file:
@@ -669,7 +854,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         except FileExistsError as error:
             self.answer(409, {"error": f"“{Path(error.filename or error.args[0]).name}” is already here."})
-        except (OSError, StopIteration, subprocess.SubprocessError) as error:
+        except BlockingIOError as error:
+            self.answer(409, {"error": error.strerror})
+        except (OSError, StopIteration, ValueError, subprocess.SubprocessError) as error:
             self.close_connection = True
             self.answer(500, {"error": f"The disk did not answer: {getattr(error, 'strerror', None) or 'try again'}"})
 

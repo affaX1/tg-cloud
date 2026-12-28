@@ -153,6 +153,48 @@ def check_page():
     assert page("POST", f"/api/restore?id={waiting['счёт 2.txt']}")[0] == 200
     assert (MOUNT / "Дом/счёт 2.txt").read_bytes() == b"from the page"
     assert page("POST", "/api/empty")[0] == 200 and json.loads(page("GET", "/api/trash")[1]) == []
+
+    # A folder from the Mac makes its folders here, and never outside the disk.
+    assert page("PUT", "/api/file?path=Trip/Day 1/a.txt", body=b"a")[0] == 201
+    assert (MOUNT / "Trip/Day 1/a.txt").read_bytes() == b"a"
+    assert page("PUT", "/api/file?path=../out/a.txt", body=b"a")[0] == 400 and not (WORK / "out").exists()
+
+    # Bookmarks follow the file to its new folder, into the trash and back.
+    assert page("POST", "/api/bookmark?path=Trip/Day 1/a.txt")[0] == 200
+    assert page("POST", "/api/move?path=Trip/Day 1&to=Trip/Day 2")[0] == 200
+    state = json.loads(page("GET", "/api/state")[1])
+    assert [(item["within"], item["name"]) for item in state["bookmarks"]] == [("Trip/Day 2", "a.txt")]
+    assert page("POST", "/api/bookmark?path=../s/env")[0] == 400
+
+    # Which pictures are blurred: a folder's own choice replaces the ones inside it and moves with it.
+    for path in ("Trip/Day 2/a.txt&off=1", "Trip/Day 2", "&off=1"):
+        assert page("POST", f"/api/cover?path={path}")[0] == 200
+    assert page("POST", "/api/move?path=Trip/Day 2&to=Trip/Day 3")[0] == 200
+    state = json.loads(page("GET", "/api/state")[1])
+    assert state["covers"] == {"Trip/Day 3": True, "": False}, state["covers"]
+    assert page("POST", "/api/cover?path=../s")[0] == 400 and page("POST", "/api/move?path=Trip/Day 3&to=Trip/Day 2")[0] == 200
+    assert not any(item["name"].startswith(".telegram-disk") for item in json.loads(page("GET", "/api/state")[1])["items"])
+
+    # Copying happens in Telegram; a second copy gets its own name.
+    time.sleep(5)
+    wait_uploaded()
+    assert page("POST", "/api/copy?path=Trip/Day 2/a.txt&to=Trip/a.txt")[0] == 200
+    assert (MOUNT / "Trip/a.txt").read_bytes() == b"a"
+    assert page("POST", "/api/copy?path=Trip/a.txt&to=Trip/a.txt")[0] == 200 and (MOUNT / "Trip/a copy.txt").read_bytes() == b"a"
+    assert page("POST", "/api/copy?path=Trip&to=../s/Trip")[0] == 400
+
+    # Sharing takes files of the disk only; no window opens without `way`.
+    assert page("POST", "/api/share", body=json.dumps(["Trip/a.txt"]).encode())[0] == 200
+    assert page("POST", "/api/share", body=json.dumps(["../s/env"]).encode())[0] == 400
+
+    # Channels and the part size.
+    assert json.loads(page("GET", "/api/storage")[1])["parts"] > 0
+    lines = json.loads(page("GET", "/api/channels")[1])
+    assert [line["selected"] for line in lines["channels"]] == [True] and lines["part"] == "64Mi", lines
+    assert page("POST", "/api/part?size=4000Mi")[0] == 400 and page("POST", "/api/part?size=1Gi")[0] == 200
+    conf = (STATE / "rclone.conf").read_text()
+    assert "chunk_size = 1Gi" in conf and "chunk_size = 64Mi" not in conf
+    (STATE / "rclone.conf").write_text(conf.replace("chunk_size = 1Gi", "chunk_size = 64Mi"))
     stop_page()
 
 
