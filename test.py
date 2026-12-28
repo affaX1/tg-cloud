@@ -107,6 +107,14 @@ def page(method, path, host="127.0.0.1:8793", body=None, key=True):
         return error.code, b""
 
 
+def list_is_behind():
+    """What the page tells: were files uploaded after the parts list was saved?"""
+    disk("web")
+    state = json.loads(page("GET", "/api/state")[1])
+    stop_page()
+    return state["changed"] > time.mktime(time.strptime(state["index"], "%Y-%m-%d-%H%M%S"))
+
+
 def check_page():
     disk("web")
     assert page("GET", "/", key=False)[0] == 200              # the page itself holds nothing secret
@@ -211,9 +219,11 @@ def main():
     wait_uploaded()
     disk("close")
 
+    assert list_is_behind()
     disk("copy")
     assert in_channels("index-")                             # proves the search above can find names
     assert int(sql("SELECT count(DISTINCT channel_id) FROM teldrive.channels;")) == 2
+    assert not list_is_behind()
     disk("open", "b", text=PASSWORD + "\n")
     assert {name: digest(MOUNT / name) for name in want} == want
     assert (MOUNT / "docs" / SECRET_NAME).read_bytes() == SECRET_TEXT

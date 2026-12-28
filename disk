@@ -521,7 +521,9 @@ class Panel:
                     titles = sql("SELECT coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()
                     sizes = [json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout) for name in accounts()]
                     index = rclone("lsf", "index-a:", check=False, capture_output=True, text=True).stdout.split()
-                    self.slow = {"server": True, "signedIn": len(titles), "index": max(index)[6:23] if index else None,
+                    changed = sql("SELECT floor(extract(epoch FROM max(f.updated_at))) FROM teldrive.files f LEFT JOIN teldrive.files p ON p.id = f.parent_id"
+                                  " WHERE f.kind = 'file' AND f.status = 'active' AND p.name IS DISTINCT FROM 'index';")
+                    self.slow = {"server": True, "signedIn": len(titles), "index": max(index)[6:23] if index else None, "changed": int(changed or 0),
                                  "accounts": [{"title": t, "bytes": s["bytes"]} for t, s in zip(titles, sizes)]}
                 except (subprocess.CalledProcessError, ValueError):
                     self.slow = {"server": False}

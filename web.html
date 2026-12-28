@@ -53,24 +53,15 @@
   aside { margin: 10px 0 10px 10px; padding: 14px 10px; border-radius: 18px; background: var(--side); box-shadow: 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 18px; overflow-y: auto; }
   .mounted { display: flex; align-items: center; gap: 10px; padding: 2px 2px 2px 8px; font-weight: 600; }
   .mounted span { flex: 1; }
-  .places { list-style: none; }
+  .places { flex: 1; display: flex; flex-direction: column; list-style: none; }
   .places button { width: 100%; display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; text-align: left; }
   .places button:hover { background: var(--fill); }
   .places [aria-current] { background: var(--press); font-weight: 500; }
   .places svg { color: var(--accent); }
   .places i { margin-left: auto; font-style: normal; font-size: 12px; font-weight: 400; color: var(--quiet); font-variant-numeric: tabular-nums; }
-  .places li:last-child { margin-top: 10px; }
-  .copies { margin-top: auto; padding: 0 8px; view-transition-name: copies; }
-  .is-locked .copies { margin-top: 0; }
-  .is-locked .copies div:first-child { border: 0; padding-top: 0; }
-  .copies div { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
-  .copies h3 { font-size: 13px; font-weight: 500; }
-  .copies p { grid-column: 1 / -1; font-size: 12px; color: var(--quiet); overflow-wrap: anywhere; }
-  .copies .warn { color: var(--warn); }
-  .copies a { color: inherit; text-underline-offset: 3px; }
-  .copies footer { display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--quiet); }
-  .copies select { height: 24px; padding: 0 6px; border: 0; border-radius: 12px; background: var(--fill); color: var(--ink); font: inherit; font-weight: 500; text-align-last: center; appearance: none; width: 58px; }
-  .copies select:hover { background: var(--press); }
+  .places li:nth-last-child(2) { margin: 10px 0; }
+  .places li:last-child { margin-top: auto; }
+  .places .dot { width: 7px; height: 7px; margin-right: 4px; border-radius: 4px; background: var(--warn); }
 
   /* Main column */
   main { position: relative; min-width: 0; display: flex; flex-direction: column; }
@@ -130,6 +121,20 @@
 
   .empty { display: grid; place-items: center; align-content: center; gap: 12px; height: 60%; color: var(--quiet); text-align: center; }
   .empty .i { width: 48px; height: 48px; stroke-width: .8; }
+  .settings { flex: 1; overflow-y: auto; padding: 8px 24px 24px; }
+  .settings > div { max-width: 640px; margin: 0 auto 18px; padding: 0 16px; border-radius: 14px; background: var(--band); box-shadow: 0 0 0 1px var(--line); }
+  .settings section { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 24px; align-items: center; min-height: 60px; padding: 12px 0; }
+  .settings section + section { border-top: 1px solid var(--line); }
+  .settings :is(h2, p) { grid-column: 1; }
+  .settings h2 { font-size: 14px; font-weight: 500; }
+  .settings p { font-size: 13px; color: var(--quiet); overflow-wrap: anywhere; text-wrap: pretty; }
+  .settings p.warn { color: var(--warn); }
+  .settings section > :is(.pill, .views) { grid-column: 2; grid-row: 1 / 3; }
+  .views label { display: grid; place-items: center; height: 32px; padding: 0 12px; border-radius: 16px; font-size: 13px; color: var(--quiet); }
+  .views label:has(:checked) { background: var(--press); color: var(--ink); }
+  .views label:has(:focus-visible) { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); }
+  .views input { position: absolute; opacity: 0; pointer-events: none; }
+
   .foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 36px; padding: 0 24px; border-top: 1px solid var(--line); font-size: 12px; color: var(--quiet); }
   .path { display: flex; min-width: 0; align-items: center; }
   .path button { border: 0; background: none; padding: 2px 6px; margin-left: -6px; border-radius: 6px; color: inherit; white-space: nowrap; }
@@ -148,9 +153,13 @@
   .locked h1 { font-size: 26px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
   .locked p { margin: 6px 0 24px; color: var(--quiet); }
   .locked .pill { height: 36px; min-width: 132px; border-radius: 18px; }
+  .locked .pill + .pill { margin-top: 10px; background: none; color: var(--quiet); }
+  .locked .pill + .pill:hover { background: var(--fill); color: var(--ink); }
+  .is-locked { grid-template-columns: minmax(0, 1fr); }
+  .is-locked aside { display: none; }
   .is-locked .note { bottom: 12%; }
   .drive { view-transition-name: drive; }
-  ::view-transition-group(drive), ::view-transition-group(copies) { animation-duration: .55s; animation-timing-function: cubic-bezier(.3, 0, .1, 1); }
+  ::view-transition-group(drive) { animation-duration: .55s; animation-timing-function: cubic-bezier(.3, 0, .1, 1); }
   ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .35s; }
 
   /* Menu and windows */
@@ -187,12 +196,11 @@
     body { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
     aside { display: contents; }
     .mounted { margin: 12px 12px 0; }
-    .copies { order: 1; margin: 0 14px 20px; }
-    .is-locked .copies { margin: 0 14px 20px; }
-    .places { display: flex; flex: none; overflow-x: auto; margin: 10px 12px 0; }
+    .places { flex: none; flex-direction: row; overflow-x: auto; margin: 10px 12px 0; }
     .places button { width: auto; white-space: nowrap; }
     .places i { display: none; }
-    .places li:last-child { margin: 0; }
+    .places li:nth-last-child(-n+2) { margin: 0; }
+    .settings { padding: 8px 12px 20px; }
     main { flex: 1; min-height: 70dvh; }
     .bar { padding: 8px 14px; }
     .bar hgroup { flex: 1 0 calc(100% - 180px); order: -1; }
@@ -232,6 +240,7 @@
   <symbol id="i-archives" viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="3.800" rx="1"/><path d="M3.200 6.800v6.600c0 .9.700 1.600 1.600 1.600h8.400c.9 0 1.600-.7 1.600-1.600V6.800M7.200 9.500h3.600"/></symbol>
   <symbol id="i-other" viewBox="0 0 18 18"><path d="M4 3.600C4 2.700 4.700 2 5.600 2h4.200L14 6.200v8.200c0 .9-.7 1.600-1.600 1.600H5.600c-.9 0-1.600-.7-1.600-1.600zM9.800 2v4.200H14"/></symbol>
   <symbol id="i-trash" viewBox="0 0 18 18"><path d="M3 4.800h12M7 4.800V3.500c0-.6.400-1 1-1h2c.6 0 1 .4 1 1v1.300M4.300 4.800l.6 9c.1.900.7 1.500 1.600 1.500h5c.9 0 1.500-.6 1.600-1.500l.6-9M7.300 7.800l.2 4.700M10.700 7.800l-.2 4.700"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 18 18"><circle cx="9" cy="9" r="2.300"/><path d="M7.400 3.900 7.800 2h2.400l.4 1.900.9.400 1.600-1.100 1.700 1.700-1.100 1.600.4.900 1.900.4v2.400l-1.900.4-.4.900 1.100 1.600-1.700 1.700-1.600-1.100-.9.400-.4 1.900H7.800l-.4-1.900-.9-.4-1.600 1.100-1.700-1.700 1.100-1.600-.4-.9L2 10.200V7.800l1.900-.4.400-.9-1.100-1.600 1.700-1.700 1.600 1.100z"/></symbol>
   <symbol id="i-search" viewBox="0 0 18 18"><circle cx="8" cy="8" r="5"/><path d="m11.800 11.800 3.700 3.700"/></symbol>
   <symbol id="i-list" viewBox="0 0 18 18"><path d="M3 5h12M3 9h12M3 13h12"/></symbol>
   <symbol id="i-tiles" viewBox="0 0 18 18"><rect x="3" y="3" width="4.800" height="4.800" rx="1.200"/><rect x="10.200" y="3" width="4.800" height="4.800" rx="1.200"/><rect x="3" y="10.200" width="4.800" height="4.800" rx="1.200"/><rect x="10.200" y="10.200" width="4.800" height="4.800" rx="1.200"/></symbol>
@@ -249,13 +258,6 @@
     <button class="pill small" id="lock">Lock</button>
   </div>
   <ul class="places" id="places" hidden></ul>
-  <section class="copies" aria-label="Copies">
-    <div><h3>Main account</h3><button class="pill small" data-do="check">Check</button><p id="main"></p></div>
-    <div><h3>Second copy</h3><button class="pill small" id="link" data-do="link" hidden>Connect</button><p id="second"></p></div>
-    <div><h3>Parts list</h3><button class="pill small" data-do="copy">Save Now</button><p id="index"></p></div>
-    <footer><a id="accounts" target="_blank" rel="noreferrer">Accounts and bots</a>
-      <select id="theme" aria-label="Appearance"><option value="">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></footer>
-  </section>
 </aside>
 
 <main id="stage">
@@ -264,13 +266,14 @@
     <h1>Telegram Disk</h1>
     <p id="held"></p>
     <button class="pill main" id="unlock">Unlock…</button>
+    <button class="pill" id="toSettings">Settings</button>
   </section>
 
   <div class="bar" id="bar" hidden>
     <button class="pill round" id="back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button>
     <hgroup><h1 id="title" tabindex="-1"></h1><p id="count"></p></hgroup>
-    <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="query" placeholder="Search" aria-label="Search the disk"></label>
-    <div class="views" role="group" aria-label="View">
+    <label class="search" id="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="query" placeholder="Search" aria-label="Search the disk"></label>
+    <div class="views" id="views" role="group" aria-label="View">
       <button id="asList" aria-label="List"><svg class="i"><use href="#i-list"/></svg></button>
       <button id="asGrid" aria-label="Icons"><svg class="i"><use href="#i-tiles"/></svg></button>
     </div>
@@ -283,6 +286,18 @@
     <div class="cols" id="cols"><button data-sort="name">Name</button><button data-sort="time">Date Modified</button><button data-sort="size">Size</button></div>
     <ul class="items" id="items"></ul>
     <div class="empty" id="none"></div>
+  </div>
+  <div class="settings" id="settings" hidden>
+    <div>
+      <section><h2>Main account</h2><p id="main"></p><button class="pill" data-do="check">Check</button></section>
+      <section><h2>Second copy</h2><p id="second"></p><button class="pill" id="link" data-do="link" hidden>Connect</button></section>
+      <section><h2>Parts list</h2><p id="index"></p><button class="pill" data-do="copy">Save Now</button></section>
+    </div>
+    <div>
+      <section><h2>Accounts and bots</h2><p>Sign in with another Telegram account or add bots. Opens Teldrive.</p><a class="pill" id="accounts" target="_blank" rel="noreferrer">Open</a></section>
+      <section><h2>Appearance</h2><p>Auto follows this Mac.</p>
+        <div class="views" id="looks" role="group" aria-label="Appearance"><label><input type="radio" name="look" value="">Auto</label><label><input type="radio" name="look" value="light">Light</label><label><input type="radio" name="look" value="dark">Dark</label></div></section>
+    </div>
   </div>
   <footer class="foot" id="foot" hidden><nav class="path" id="path" aria-label="Folder"></nav><span id="activity"></span></footer>
   <div class="drop" id="drop" hidden><span></span></div>
@@ -317,7 +332,7 @@ const KINDS = {
   archives: 'zip rar 7z tar gz tgz bz2 xz dmg iso pkg',
 }
 const KIND = Object.fromEntries(Object.entries(KINDS).flatMap(([kind, list]) => list.split(' ').map(end => [end, kind])))
-const PLACES = { files: 'All Files', recents: 'Recents', photos: 'Photos', videos: 'Videos', music: 'Music', documents: 'Documents', archives: 'Archives', other: 'Other', trash: 'Trash' }
+const PLACES = { files: 'All Files', recents: 'Recents', photos: 'Photos', videos: 'Videos', music: 'Music', documents: 'Documents', archives: 'Archives', other: 'Other', trash: 'Trash', settings: 'Settings' }
 const TEXT = /\.(txt|md|csv|json|xml|log|html|js|css|py|sh|yaml|yml|ini|conf)$/i
 
 if (location.hash.length > 1) {
@@ -325,10 +340,11 @@ if (location.hash.length > 1) {
   history.replaceState(null, '', '/')
 }
 const theme = value => {
-  document.documentElement.dataset.look = localStorage.theme = $('theme').value = value
+  document.documentElement.dataset.look = localStorage.theme = value
+  for (const radio of $('looks').querySelectorAll('input')) radio.checked = radio.value === value
 }
 theme(localStorage.theme ?? '')
-$('theme').onchange = () => theme($('theme').value)
+$('looks').onchange = event => theme(event.target.value)
 
 let place = 'files', folder = [], state = {}, all = null, allAt = 0, bin = [], sending = []
 let sort = { by: 'name', down: false }, grids = JSON.parse(localStorage.grids ?? '{"photos":true}')
@@ -465,6 +481,7 @@ function accept(node, target) {
 }
 
 function drawItems() {
+  if (place === 'settings') { $('title').textContent = PLACES.settings; $('count').textContent = ''; return }
   const grid = Boolean(grids[place]), items = inOrder(current()), fresh = new Map()
   shownItems = items.slice(0, SHOWN)
   // A row is rebuilt only when something in it changed: photos would be loaded again otherwise.
@@ -499,22 +516,30 @@ const DONE = { open: () => '', close: text => text.replace(/^Locked\.\s*/, ''), 
 
 function draw() {
   const { open, job, server, readOnly, accounts = [] } = state, busy = Boolean(job?.running), [main, second] = accounts
+  const room = account => open ? `, ${size(account.bytes)}` : '' // a locked disk does not tell how much is inside
   document.body.classList.toggle('is-locked', !open)
-  $('locked').hidden = open
-  for (const id of ['mounted', 'places', 'bar', 'scroll', 'foot']) $(id).hidden = !open
-  $('held').textContent = server === false ? 'The storage does not answer. Start Docker, this page will notice.' : main ? `${size(main.bytes)}, locked` : 'Locked'
+  const settings = place === 'settings'
+  $('locked').hidden = open || settings
+  $('settings').hidden = !settings
+  $('bar').hidden = !open && !settings
+  $('scroll').hidden = $('search').hidden = $('views').hidden = !open || settings
+  for (const id of ['mounted', 'places', 'foot']) $(id).hidden = !open
+  $('held').textContent = server === false ? 'The storage does not answer. Start Docker, this page will notice.' : 'Locked'
   $('unlock').disabled = busy || server === false
   $('lock').disabled = busy || sending.length > 0 // locking now would cut the file
   const waiting = Object.keys(state.queue ?? {}).length
   $('activity').textContent = waiting ? `Uploading ${count(waiting, 'file')}` : readOnly ? 'Second copy, read-only' : 'Locks itself after 10 idle minutes'
-  $('back').hidden = place !== 'files' || !folder.length
-  $('add').hidden = $('mkdir').hidden = readOnly || place === 'trash'
+  $('back').hidden = settings ? open : place !== 'files' || !folder.length
+  $('add').hidden = $('mkdir').hidden = readOnly || settings || place === 'trash'
   $('empty').hidden = place !== 'trash' || !bin.length || readOnly
+  const saved = state.index && new Date(state.index.replace(/(\d+-\d+-\d+)-(\d\d)(\d\d)(\d\d)/, '$1T$2:$3:$4'))
+  const behind = Boolean(main && state.changed > (saved || 0) / 1000)
   $('places').replaceChildren(...Object.entries(PLACES).map(([id, name]) => {
     const n = id === 'trash' ? 0 : id === 'files' ? all?.length : id !== 'recents' && all?.filter(item => kind(item.name) === id).length
     const button = el('button', { onclick: () => show(id) }, icon(id), name, n ? el('i', { textContent: n.toLocaleString('en') }) : '')
     if (id === place) button.setAttribute('aria-current', 'page')
     if (id === 'files') accept(button, '')
+    if (id === 'settings' && behind) button.append(el('i', { className: 'dot', title: 'The parts list needs saving' }))
     return el('li', {}, button)
   }))
   $('path').replaceChildren(...(place === 'files' && folder.length ? ['Telegram Disk', ...folder] : []).map((name, i, names) => {
@@ -524,22 +549,21 @@ function draw() {
     return button
   }))
 
-  $('main').textContent = main ? `${main.title}, ${size(main.bytes)}` : 'No connection to the storage.'
+  $('main').textContent = main ? main.title + room(main) : 'No connection to the storage.'
   $('second').classList.toggle('warn', Boolean(main && !second))
-  $('second').textContent = second ? `${second.title}, ${size(second.bytes)}. Updated together with the parts list.` : !main ? ''
+  $('second').textContent = second ? `${second.title}${room(second)}. Updated together with the parts list.` : !main ? ''
     : state.signedIn > 1 ? 'The second account has signed in. Connect it to start the copy.'
-    : 'None yet. If Telegram closes your account, the files are gone. Sign in with a second account below.'
+    : 'None yet. If Telegram closes your account, the files are gone. Sign in with a second account under Accounts and bots.'
   $('link').hidden = Boolean(second) || !(state.signedIn > 1)
-  const saved = state.index && new Date(state.index.replace(/(\d+-\d+-\d+)-(\d\d)(\d\d)(\d\d)/, '$1T$2:$3:$4'))
-  $('index').classList.toggle('warn', Boolean(main && !saved))
-  $('index').textContent = !main ? '' : `${saved ? `Saved ${date(saved / 1000).replace(/^[TY]/, first => first.toLowerCase())}.` : 'Not saved yet.'} Without it the files cannot be put together if this Mac is lost.`
+  $('index').classList.toggle('warn', behind)
+  $('index').textContent = !main ? '' : `${saved ? `Saved ${date(saved / 1000).replace(/^[TY]/, first => first.toLowerCase())}.` : 'Not saved yet.'}${saved && behind ? ' Newer files are not in it.' : ''} Without it the files cannot be put together if this Mac is lost.`
   $('accounts').href = state.teldrive ?? ''
   for (const button of document.querySelectorAll('[data-do]')) button.disabled = busy || server === false || sending.length > 0
   if (busy) say(WORKING[job.name])
   else if (job && seenJob !== undefined && seenJob !== job.id) say(job.ok ? (DONE[job.name] ?? String)(job.text) : capital(job.text || 'that did not work, try again.'), !job.ok)
   if (!busy) seenJob = job?.id ?? null
-  if (open) drawItems()
-  else { nodes = new Map(); all = null; if ($('look').open) $('look').close(); if ($('ask').open) $('ask').close() }
+  if (open || settings) drawItems()
+  if (!open) { nodes = new Map(); all = null; if ($('look').open) $('look').close(); if ($('ask').open) $('ask').close() }
 }
 
 async function refresh(force = false) {
@@ -550,7 +574,7 @@ async function refresh(force = false) {
     if (next.open && place === 'trash') bin = await api('GET', 'trash')
     state = next
     if (failed) { failed = false; say('') }
-    if (!state.open) [folder, place] = [[], 'files']
+    if (!state.open) [folder, place] = [[], before ? 'files' : place]
     if (before !== undefined && before !== state.open) {
       say('')
       if (document.startViewTransition && !document.hidden) await document.startViewTransition(draw).updateCallbackDone
@@ -710,7 +734,8 @@ async function add(files) {
 $('unlock').onclick = () => act('open')
 $('lock').onclick = () => act('close')
 for (const button of document.querySelectorAll('[data-do]')) button.onclick = () => act(button.dataset.do)
-$('back').onclick = () => go(folder.slice(0, -1))
+$('back').onclick = () => go(folder.slice(0, -1)) // from Settings: to the locked screen
+$('toSettings').onclick = () => show('settings').then(() => $('title').focus())
 $('add').onclick = () => $('pick').click()
 $('pick').onchange = () => { add($('pick').files); $('pick').value = '' }
 for (const button of $('cols').children) button.onclick = () => {
@@ -720,7 +745,7 @@ for (const button of $('cols').children) button.onclick = () => {
 for (const [id, grid] of [['asList', false], ['asGrid', true]]) $(id).onclick = () => { grids[place] = grid; localStorage.grids = JSON.stringify(grids); drawItems() }
 $('query').oninput = () => { if (!$('query').value.trim()) show('files'); else if (place === 'search') drawItems(); else { const text = $('query').value; show('search'); $('query').value = text } }
 addEventListener('keydown', event => {
-  if ((event.metaKey || event.ctrlKey) && event.key === 'f' && state.open) { event.preventDefault(); $('query').select() }
+  if ((event.metaKey || event.ctrlKey) && event.key === 'f' && !$('search').hidden) { event.preventDefault(); $('query').select() }
 })
 
 let depth = 0
