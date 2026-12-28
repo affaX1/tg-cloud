@@ -7,7 +7,7 @@ An encrypted macOS disk whose files live in a private Telegram channel. In Finde
 - The disk locks itself after sleep and after 10 idle minutes.
 - The key and the cache sit in an encrypted macOS image that opens with your password.
 
-Built on [Teldrive](https://github.com/tgdrive/teldrive) and [rclone](https://github.com/tgdrive/rclone).
+It is one small program with no server and no database behind it. The engine in `engine/` is [rclone](https://github.com/rclone/rclone) with one more kind of storage, a Telegram channel, written on top of [gotd](https://github.com/gotd/td).
 
 ![Photos on the disk, dark appearance](docs/photos.png)
 
@@ -22,35 +22,26 @@ Built on [Teldrive](https://github.com/tgdrive/teldrive) and [rclone](https://gi
 - Telegram promises no storage. It can close an account or a channel at any time, and the files in it are gone. **Do not keep the only copy of anything important here.**
 - If both the password and the paper key are lost, nobody can recover the files, the author included.
 - You are responsible for what you store and for following the [Telegram terms](https://telegram.org/tos), the [Telegram API terms](https://core.telegram.org/api/terms) and the law where you live.
-- This is an independent project. It is not made, endorsed or supported by Telegram, Teldrive or rclone.
+- This is an independent project. It is not made, endorsed or supported by Telegram, rclone or gotd.
 
 ## What you need
 
-- A Mac with Apple Silicon, Docker, Python 3.9 or newer
+- A Mac, Python 3.9 or newer, and [Go](https://go.dev/dl/) 1.26 or newer to build the engine
 - One or two Telegram accounts on different phone numbers, each with two-step verification turned on
 - Your own `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org) (API development tools)
 
 ## Setup
 
-The rclone has to be the one from tgdrive, the usual one does not know Teldrive:
-
 ```bash
-curl -LO https://github.com/tgdrive/rclone/releases/download/v1.76.1/rclone-v1.76.1-darwin-arm64.zip
-echo "69364e1404abadce73996a1374af1f2132f3250d866a7af646edd26d5d0dad96  rclone-v1.76.1-darwin-arm64.zip" | shasum -a 256 -c
-mkdir -p bin && unzip -jo rclone-v1.76.1-darwin-arm64.zip '*/rclone' -d bin
-```
-
-Then:
-
-```bash
+(cd engine && go build -trimpath -ldflags "-s -w" -o ../bin/tgdisk .)
 ./disk init
 ```
 
-Windows ask for the `api_id`, the `api_hash` and a password for the disk, and show a key to write down on paper. After that http://127.0.0.1:8791 opens. Sign in to Telegram there and the disk connects by itself.
+Windows ask for the `api_id`, the `api_hash` and a password for the disk, and show a key to write down on paper. After that the disk's page opens. Press Sign In there and scan the code with Telegram on your phone: Settings, Devices, Link Desktop Device. The password of two-step verification, if you have one, is typed in a macOS window. Then the disk appears.
 
-To add the second account, sign in with it on the same page, then open Settings on the disk's page and press Connect and Save Now (or run `./disk close`, `./disk link`, `./disk copy`). The first account stays the main one. With one account there is no second copy.
+To add the second account, press Add next to Second copy in Settings and scan the code with that account. The first account stays the main one. With one account there is no second copy.
 
-> **Do not add files in Teldrive** (port 8791). It is only the engine that talks to Telegram and it does not encrypt. Add files on the disk's page or in Finder.
+The program shows up in Telegram under Settings, Devices. Ending it there signs this Mac out, the files stay.
 
 ## Every day
 
@@ -68,9 +59,9 @@ This opens the disk's page. It works only on this Mac and only through the link 
 - **Share.** Sends a copy through macOS (AirDrop, Messages, Telegram and others), or creates a link that opens in any browser. A link shows one file or folder, can have a password and an end date, and can let people add files to the folder. Make one for each person, and turn off just that one later.
 - **Storage.** What takes the space, the largest files, and how much is in Telegram and on this Mac.
 - **Trash.** What you delete on the page waits there until you empty it. What you delete in Finder does not go there.
-- **Settings.** Accounts, copies, channels, part size, appearance. A dot next to Settings means there are new files since the last Save Now.
+- **Settings.** Accounts, copies, channels, part size, appearance.
 
-The part size is a slider from 64 to 2000 MB in steps of 16 MB, because Teldrive checks files in blocks of 16. Files themselves can be of any size, they are cut into parts. Telegram Premium allows messages of 4 GB, but Teldrive and rclone stop at 2000 MB, so Premium does not change this limit.
+The part size is a slider from 64 to 2000 MB, up to 4000 MB with Telegram Premium. Files themselves can be of any size, they are cut into parts.
 
 The same with commands:
 
@@ -79,14 +70,18 @@ The same with commands:
 | `./disk open` | opens the disk at `~/TelegramDisk` |
 | `./disk close` | closes it. What is not uploaded yet stays encrypted and goes up after the next opening |
 | `./disk copy` | saves the parts list to the channel, updates the second copy and checks everything |
-| `./disk check` | downloads random pieces from each account and compares them |
+| `./disk check` | downloads random pieces of files from each account. The encryption notices every changed byte |
 | `./disk status` | how many files there are and what is still waiting |
 
 The folder `~/TelegramDisk` exists only while the disk is open. Do not create it yourself: files in it would stay on the Mac unencrypted.
 
 Measured on a home connection: 200 MB went up in 38 seconds and came down in 58, so a 20 GB file should take about an hour up and an hour and a half down. The Mac needs as much free space, because a file is first encrypted into the cache.
 
-Run `./disk copy` (Save Now) after important uploads. Without a fresh parts list the files cannot be put together if the Mac is lost, and the second copy gets new files only this way. What you deleted or changed stays in the second copy for 30 more days, in the folder `trash`. In the main account it stays in the Teldrive trash and in the channel until you empty that trash at http://127.0.0.1:8791.
+The list of parts saves itself to the channel, encrypted, half a minute after every change and when the disk closes. Without it the files cannot be put together if the Mac is lost.
+
+The second copy gets new files when you press Save Now or run `./disk copy`. What you deleted or changed stays there for 30 more days, in the folder `trash`. In the main account the parts of deleted files leave the channel right after the next saved list.
+
+Use one disk on one Mac at a time. Two Macs that write to the same channel do not know about each other's files.
 
 ## Links for other people
 
@@ -101,11 +96,7 @@ Links need [Tailscale](https://tailscale.com), a free app, with Funnel allowed o
 
 **The main account is blocked.** `./disk open b` opens the second copy for reading.
 
-**The Mac or the database is gone.** The parts list is in the channel, in the files `index-DATE.sql.gz.bin`. Install the program again and:
-
-1. run `./disk init --recover` and type the key from paper;
-2. download the newest `index-*.bin` from the channel with the usual Telegram, keep its name;
-3. run `./disk restore index-….bin`, then `./disk link`.
+**The Mac is gone.** Install the program on another one, run `./disk init --recover` and type the key from paper. Then sign in on the page with an account that is in the channel. The newest list of parts is found there and the disk opens with everything in it.
 
 **Both the password and the paper key are lost.** The files cannot be recovered.
 
@@ -113,13 +104,16 @@ Links need [Tailscale](https://tailscale.com), a free app, with Funnel allowed o
 
 | Who got access | What they see |
 | --- | --- |
-| to the channel | unreadable parts, their size, dates, and which parts belong to one file |
-| to the Teldrive server | the same, and the Telegram sign-in: they can delete parts but not read them |
+| to the channel | unreadable parts with random names, their size and dates |
 | to a Mac that is off or locked | a closed image that needs the password |
 | to a link you created | the file or folder behind it, until you turn it off |
 | to a Mac with the disk open | **everything on the disk** |
 
-Teldrive answers only this Mac. Do not open its port to the internet without HTTPS and restricted access.
+The Telegram sign-in, the key and the list of parts sit in the closed image too, so a locked Mac gives none of them away.
+
+## Moving from the version with Teldrive
+
+Start Docker once more, lock the disk, update the program, build the engine as above and unlock the disk. Nothing is uploaded again: the parts stay where they are, only the list of them moves. Then press Sign In on the page and use the same Telegram account. Before the disk appears, a piece of every file is read back from Telegram and checked. Until you are sure, keep the Docker volumes and the folder `state/vault/teldrive`, which is there while the disk is unlocked: they are the way back. A second copy is made anew.
 
 ## Test
 
@@ -127,4 +121,8 @@ Teldrive answers only this Mac. Do not open its port to the internet without HTT
 ./test.py
 ```
 
-Goes the whole way without Telegram: the parts sit in a Docker volume. It takes several minutes and about 15 GB of free space.
+Goes the whole way without Telegram: `engine/faketelegram` plays it on this Mac, speaking the real protocol. It takes a few minutes. The engine alone, in 20 seconds:
+
+```bash
+cd engine && go build -o /tmp/tgdisk . && go build -o /tmp/faketelegram ./faketelegram && ./test.py /tmp/tgdisk /tmp/faketelegram
+```

@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """Encrypted disk stored in one or two Telegram accounts.
 
-  ./disk init           first setup, ends with the disk open (init --recover: from the paper key)
-  ./disk link           connect the accounts signed in to Teldrive (run again to add the second)
+  ./disk init           first setup (init --recover: from the paper key, after this Mac was lost)
   ./disk open [b]       open the disk (b: the second copy, read-only)
   ./disk close          close it
-  ./disk copy           back up the parts list, update the second copy, test
+  ./disk copy           save the parts list now, update the second copy, test
   ./disk check          test that the accounts still give the files back
   ./disk status
-  ./disk web            open the disk's page in the browser
-  ./disk restore FILE   restore the parts list from index-*.bin downloaded from a channel
+  ./disk web            open the disk's page in the browser: signing in to Telegram is there
 """
-import base64, contextlib, datetime, errno, gzip, hashlib, hmac, http.server, itertools, json, mimetypes, os, random, re, secrets
-import shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import base64, contextlib, datetime, errno, hashlib, hmac, http.client, http.server, itertools, json, mimetypes, os, re, secrets
+import shutil, signal, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -20,11 +18,14 @@ STATE = Path(os.environ.get("TGC_STATE", ROOT / "state"))
 MOUNT = Path(os.environ.get("TGC_MOUNT", Path.home() / "TelegramDisk"))
 IDLE_SECONDS = int(os.environ.get("TGC_IDLE", 600))
 TEST = "TGC_TEST" in os.environ
-PART, WRITE_BACK = (64, "3s") if TEST else (1024, "30s")
-PARTS = range(64, 2001, 16)  # MiB. Teldrive hashes in blocks of 16 and takes no more than 2000, with Telegram Premium too
-RCLONE = str(ROOT / "bin" / "rclone")
-CONF, ENV, SOCK = STATE / "rclone.conf", STATE / "env", STATE / "rc.sock"
+PART, WRITE_BACK = (8, "3s") if TEST else (1024, "30s")
+LEAST = 8 if TEST else 64
+ENGINE = str(ROOT / "bin" / "tgdisk")  # built from engine/
+PART_SIZE, SOCK = STATE / "part-size", STATE / "rc.sock"
 IMAGE, VAULT = STATE / "vault.sparsebundle", STATE / "vault"
+CONF, APP, SIGNED_IN = VAULT / "rclone.conf", VAULT / "app.json", VAULT / "signed-in-"  # + a or b
+RECOVER = VAULT / "recover"  # until the list of parts is back
+OLD, OLD_LIST = STATE / "env", VAULT / "teldrive.json"  # left by the version that used Teldrive, and its list of parts
 KEEP_DAYS = 30
 WEB_PORT = int(os.environ.get("TGC_WEB_PORT", 8790))
 LINKS_PORT = WEB_PORT + 5  # what other people's links reach. The disk's own page is never on it
@@ -43,24 +44,11 @@ def run(*args, **kw):
     return subprocess.run([str(a) for a in args], **kw)
 
 
-def rclone(*args, **kw):
-    return run(RCLONE, "--config", CONF, *args, **kw)
-
-
-def compose(*args, **kw):
-    files = ["-f", ROOT / "compose.yaml"] + (["-f", ROOT / "compose.test.yaml"] if TEST else [])
-    return run("docker", "compose", "--progress", "quiet", "-p", "tg-cloud-test" if TEST else "tg-cloud", "--env-file", ENV, *files, *args, **kw)
-
-
-def sql(text):
-    return compose("exec", "-T", "postgres", "psql", "-U", "teldrive", "-qAtv", "ON_ERROR_STOP=1",
-                   input=text, capture_output=True, text=True).stdout.strip()
-
-
 def dialog(text, *options):
     """A macOS window. What is typed or shown there never reaches the terminal history."""
-    done = run("osascript", "-e", "on run a", "-e", "tell current application to activate", "-e",
-               f'display dialog (item 1 of a) with title "Telegram Disk" {" ".join(options)}', "-e", "end run", text,
+    text = text.replace("\\", "\\\\").replace('"', '\\"')
+    # Through stdin: every program on the Mac can read the command line of another, and this may be the paper key.
+    done = run("osascript", input=f'tell current application to activate\ndisplay dialog "{text}" with title "Telegram Disk" {" ".join(options)}',
                check=False, capture_output=True, text=True)
     if done.returncode:
         die("cancelled." if "-128" in done.stderr else "the window did not appear: " + done.stderr.strip())
@@ -100,36 +88,48 @@ def derive(master, label):
     return hmac.new(master, label.encode(), hashlib.sha256).digest()
 
 
-def b64(raw):
-    return base64.b64encode(raw).decode()
-
-
 def obscure(text):
-    return run(RCLONE, "obscure", "-", input=text, capture_output=True, text=True).stdout.strip()
+    return run(ENGINE, "obscure", "-", input=text, capture_output=True, text=True).stdout.strip()
 
 
-def api_url():
-    return "http://127.0.0.1:" + re.search(r"^PORT=(\d+)$", ENV.read_text(), re.M).group(1)
+def rc(command, account=None, wait=3600, **values):
+    """Asks the engine. None when it does not run; account: a, b or another remote."""
+    try:
+        return demand(command, account, wait, **values)
+    except OSError:
+        return None
 
 
-def start_server():
-    compose("up", "-d", "--quiet-pull")
-    for _ in range(60):
-        try:
-            urllib.request.urlopen(api_url() + "/health/ready", timeout=2).close()
-            return
-        except OSError:
-            time.sleep(1)
-    die("Teldrive did not start, see: docker compose -p tg-cloud logs teldrive")
+class Refused(OSError):
+    """The engine says why."""
+
+
+def demand(command, account=None, wait=3600, **values):
+    line = http.client.HTTPConnection("localhost")
+    line.sock = socket.socket(socket.AF_UNIX)
+    try:
+        line.sock.settimeout(wait)
+        line.sock.connect(str(SOCK))
+        line.request("POST", "/" + command, json.dumps(dict(values, fs=account + ":") if account else values), {"Content-Type": "application/json"})
+        answer = line.getresponse()
+        body = json.loads(answer.read())
+    except (http.client.HTTPException, ValueError) as error:
+        raise OSError(errno.EIO, "the engine stopped") from error
+    finally:
+        line.close()
+    if answer.status != 200:
+        text = body.get("error") or "the engine refused"
+        raise FileNotFoundError(text) if "no saved index" in text else FileExistsError(text) if "there are files" in text else Refused(errno.EIO, text)
+    return body
 
 
 # --- setup
 
 def init(*args):
-    if ENV.exists():
+    if IMAGE.exists():
         die(f"already set up ({STATE}). New keys would make the old files unreadable.")
-    if not Path(RCLONE).exists():
-        die("bin/rclone is missing, the README says how to get it.")
+    if not Path(ENGINE).exists():
+        die("bin/tgdisk is missing, the README says how to build it.")
     app_id = ask("Step 1 of 4. App api_id (a number) from my.telegram.org/apps:",
                  valid=str.isdigit, error="It has to be a number.")
     app_hash = ask("Step 2 of 4. App api_hash (the long line) from the same page:",
@@ -160,61 +160,24 @@ def init(*args):
     try:
         (VAULT / "key").write_bytes(master)
         (VAULT / ".metadata_never_index").touch()
+        if "--recover" in args:
+            RECOVER.touch()
+        APP.write_text(json.dumps({"id": int(app_id), "hash": app_hash}))
     finally:
         run("hdiutil", "detach", "-quiet", VAULT)
-    ENV.write_text("\n".join([
-        f"PORT={os.environ.get('TGC_PORT', 8791)}", f"DB_PASSWORD={secrets.token_hex(24)}",
-        f"SIGNING_KEY={derive(master, 'signing').hex()}", f"DATA_KEY={b64(derive(master, 'data'))}",
-        f"APP_ID={app_id}", f"APP_HASH={app_hash}", ""]))
-    (STATE / "index-key").write_text(derive(master, "index").hex())
-    start_server()
-    if TEST or "--recover" in args:
-        return print(f"Done. Next: ./disk restore FILE, or sign in at {api_url()} and run ./disk link")
-    print(f"Sign in to Telegram at {api_url()}, waiting for 30 minutes.")
-    run("open", api_url(), check=False)
-    for _ in range(900):
-        if sql("SELECT count(*) FROM teldrive.users;") != "0":
-            link()
-            return open_disk(password=password)
-        time.sleep(2)
-    print("Nobody signed in. After signing in: ./disk link, then ./disk open")
+    open_disk(password=password)
+    if not TEST:
+        web("settings")
 
 
 def accounts():
-    """"a" is the main account, "b" the second copy, when there is one."""
-    return re.findall(r"^\[([ab])\]$", CONF.read_text(), re.M)
+    """"a" is the main account, "b" the second copy, when there is one. Known only while the vault is open."""
+    return [name for name in "ab" if Path(f"{SIGNED_IN}{name}").exists()]
 
 
 def part_size():
     """In MiB."""
-    found = CONF.exists() and re.search(r"^chunk_size = (\d+)([MG])i$", CONF.read_text(), re.M)
-    return int(found.group(1)) * (1024 if found.group(2) == "G" else 1) if found else PART
-
-
-def link():
-    if VAULT.is_dir() and os.path.ismount(VAULT):
-        die("lock the disk first: ./disk close")
-    start_server()
-    users = [row.split("|", 1) for row in sql(
-        "SELECT user_id, coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()]
-    if len(users) not in (1, 2):
-        die(f"accounts signed in to Teldrive: {len(users)}, 1 or 2 are needed. Sign in at {api_url()}")
-    conf, index_key, part = "", obscure((STATE / "index-key").read_text()), part_size()
-    for name, (user_id, _) in zip("ab", users):
-        key = "tdk_" + secrets.token_urlsafe(32)
-        sql(f"""BEGIN; DELETE FROM teldrive.api_keys WHERE user_id = {int(user_id)} AND name = 'tg-cloud';
-            INSERT INTO teldrive.api_keys (user_id, name, key_prefix, secret_hash)
-            VALUES ({int(user_id)}, 'tg-cloud', '{key[:16]}', '\\x{hashlib.sha256(key.encode()).hexdigest()}'); COMMIT;""")
-        conf += (f"[{name}]\ntype = teldrive\napi_host = {api_url()}\napi_key = {key}\nchunk_size = {part}Mi\n\n"
-                 f"[index-{name}]\ntype = crypt\nremote = {name}:index\npassword = {index_key}\n"
-                 "filename_encryption = off\ndirectory_name_encryption = false\n\n")
-    CONF.write_text(conf)
-    for name, (_, title) in zip("ab", users):
-        rclone("mkdir", f"{name}:data")
-        print(f"{'Main account' if name == 'a' else 'Second copy'}: {title}")
-    if len(users) == 1:
-        print("There is no second copy yet: if Telegram closes this account, the files are gone.")
-    print("Connected. Now unlock the disk: ./disk open")
+    return int(PART_SIZE.read_text()) if PART_SIZE.exists() else PART
 
 
 # --- the disk
@@ -227,37 +190,16 @@ def attach_vault(password):
         die("the disk did not unlock. Most likely the password is wrong.")
 
 
-def rc(command, *parameters):
-    result = run(RCLONE, "rc", "--unix-socket", SOCK, "--timeout", "1h", command, *parameters, check=False, capture_output=True, text=True)
-    return json.loads(result.stdout) if result.returncode == 0 else None
-
-
 def pending():
     cache = (rc("vfs/stats") or {}).get("diskCache") or {}
     return cache.get("uploadsInProgress", 0) + cache.get("uploadsQueued", 0)
 
 
-def teldrive(name, method, path, body=None):
-    key = re.search(rf"^\[{name}\]\n(?:.+\n)*?api_key = (.+)$", CONF.read_text(), re.M).group(1)
-    request = urllib.request.Request(api_url() + "/api/v1" + path, method=method, data=json.dumps(body).encode() if body else None,
-                                     headers={"X-Api-Key": key, "Content-Type": "application/json", "Idempotency-Key": secrets.token_hex(16)})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
-
-
-def drop_unfinished_uploads(name):
-    """Encryption is different on every attempt, so parts of an interrupted upload cannot be continued."""
-    for upload in json.loads(teldrive(name, "GET", "/uploads?state=open&limit=200"))["items"]:
-        teldrive(name, "DELETE", "/uploads/" + upload["id"])
-
-
 def open_disk(name="a", *, password=None):
     if name not in ("a", "b"):
         die("choose a or b.")
-    if not CONF.exists():
-        die("run ./disk init and ./disk link first")
-    if name not in accounts():
-        die("the second account is not connected yet.")
+    if not IMAGE.exists():
+        die("run ./disk init first")
     if os.path.ismount(MOUNT):
         return print(f"Already unlocked: {MOUNT}")
     MOUNT.mkdir(exist_ok=True)
@@ -266,65 +208,114 @@ def open_disk(name="a", *, password=None):
     if VAULT.is_dir() and os.path.ismount(VAULT):
         close()
     AWAY.unlink(missing_ok=True)
+    if OLD.exists():
+        password = upgrade()
     password = password or ask("Disk password:", hidden=True)
     # Gives the space of already uploaded files back to the Mac.
     run("hdiutil", "compact", IMAGE, "-quiet", "-stdinpass", "-batteryallowed", input=password.encode(),
         check=False, capture_output=True)
     attach_vault(password)
     try:
-        start_server()
-        master = (VAULT / "key").read_bytes()
-        if name == "a":
-            drop_unfinished_uploads(name)
-        # A file, not environment variables: rclone names its cache after overridden settings, and a
-        # new name on every start would strand files that were not uploaded yet.
-        conf = VAULT / "rclone.conf"
-        # base32768: Teldrive takes names up to 255 characters, and the usual encoding makes Cyrillic names 3 times longer.
-        conf.write_text(CONF.read_text() + f"[disk]\ntype = crypt\nremote = {name}:data\nfilename_encoding = base32768\n"
-                        f"password = {obscure(derive(master, 'files').hex())}\n"
-                        f"password2 = {obscure(derive(master, 'salt').hex())}\n")
-        SOCK.unlink(missing_ok=True)
-        with open(VAULT / "log", "w") as log:
-            process = subprocess.Popen(
-                [RCLONE, "--config", str(conf), "nfsmount", "disk:", str(MOUNT), "--volname", "TelegramDisk",
-                 # macOS locks the file it keeps metadata in. Without this, downloaded files are copied empty.
-                 "--option", "locallocks",
-                 "--cache-dir", str(VAULT / f"cache-{name}"), "--vfs-cache-mode", "full", "--vfs-cache-max-size", "40G",
-                 "--vfs-cache-min-free-space", "2G", "--vfs-write-back", WRITE_BACK, "--transfers", "2",
-                 "--rc", "--rc-addr", f"unix://{SOCK}", "--rc-no-auth"] + (["--read-only", "--option", "rdonly"] if name == "b" else []),
-                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        for _ in range(60):
-            if os.path.ismount(MOUNT):
-                break
-            if process.poll() is not None:
-                break
-            time.sleep(0.5)
-        if not os.path.ismount(MOUNT):
-            die("the disk did not mount:\n" + (VAULT / "log").read_text()[-1500:])
+        if name == "b" and "b" not in accounts():
+            die("the second account is not connected yet.")
+        run_engine(name)
     except BaseException:
         close()
         raise
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch"], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not os.path.ismount(MOUNT):
+        return print("Unlocked. Now sign in to Telegram on the disk's page: ./disk web")
     print(f"Unlocked: {MOUNT}" + (" (second copy, read-only)" if name == "b" else ""))
     if not TEST and "TGC_WEB" not in os.environ:
         run("open", MOUNT, check=False)
 
 
+def run_engine(name="a"):
+    """Without a sign-in there is no disk yet, only the engine to sign in with: files must not come before the old list."""
+    master = (VAULT / "key").read_bytes()
+    app, index_key = json.loads(APP.read_text()), derive(master, "list").hex()
+    # base32768: the usual encoding makes Cyrillic names 3 times longer, and 255 characters is the most crypt's other side ever took.
+    crypt = (f"type = crypt\nfilename_encoding = base32768\npassword = {obscure(derive(master, 'files').hex())}\n"
+             f"password2 = {obscure(derive(master, 'salt').hex())}\n")
+    # A file, not environment variables: rclone names its cache after overridden settings, and a
+    # new name on every start would strand files that were not uploaded yet.
+    CONF.write_text("".join(
+        f"[{one}]\ntype = telegram\ndir = {VAULT / f'account-{one}'}\napi_id = {app['id']}\napi_hash = {app['hash']}\nindex_key = {index_key}\n"
+        + (f"fake = {os.environ['TGC_FAKE']}\nsave_wait = 1s\n" if TEST else "") + f"\n[plain-{one}]\nremote = {one}:data\n{crypt}\n" for one in "ab")
+        + f"[disk]\nremote = {name}:data\n{crypt}")
+    SOCK.unlink(missing_ok=True)
+    command = ["nfsmount", "disk:", MOUNT, "--volname", "TelegramDisk",
+               # macOS locks the file it keeps metadata in. Without this, downloaded files are copied empty.
+               "--option", "locallocks",
+               "--cache-dir", VAULT / f"cache-{name}", "--vfs-cache-mode", "full", "--vfs-cache-max-size", "40G",
+               "--vfs-cache-min-free-space", "2G", "--vfs-write-back", WRITE_BACK, "--transfers", "2",
+               "--rc"] + (["--read-only", "--option", "rdonly"] if name == "b" else []) if name in accounts() else ["rcd"]
+    with open(VAULT / "log", "w") as log:
+        process = subprocess.Popen([ENGINE, "--config", CONF, *command, "--rc-addr", f"unix://{SOCK}", "--rc-no-auth"],
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    for _ in range(120):
+        if process.poll() is not None or rc("rc/noop", wait=5) is not None and (command == ["rcd"] or os.path.ismount(MOUNT)):
+            break
+        time.sleep(0.25)
+    if process.poll() is not None or command != ["rcd"] and not os.path.ismount(MOUNT):
+        die("the disk did not start:\n" + (VAULT / "log").read_text()[-1500:])
+    for one in accounts():
+        rc("telegram/part", one, size=part_size())
+
+
+def stop_engine():
+    rc("core/quit", wait=20)
+    for _ in range(60):
+        if rc("rc/noop", wait=5) is None:
+            break
+        time.sleep(0.25)
+
+
+def signed_in(name):
+    """The first sign-in: files that this account already keeps come back, then the disk appears."""
+    if name in accounts():
+        return
+    if name == "a" and OLD_LIST.exists():
+        with contextlib.suppress(FileExistsError):
+            demand("telegram/import", "a", file=str(OLD_LIST))
+        found = demand("telegram/check", "plain-a", files=1000)
+        if found["bad"]:
+            raise Refused(errno.EIO, f"{len(found['bad'])} of {found['read']} files do not come back from Telegram. Nothing was changed there.")
+    elif name == "a" and RECOVER.exists():
+        try:
+            with contextlib.suppress(FileExistsError):
+                demand("telegram/recover", "a")
+        except FileNotFoundError as error:  # an empty disk instead would save its own list over the one that is looked for
+            demand("telegram/signout", "a")
+            raise Refused(errno.ENOENT, "this account does not have the files of this disk. Scan the code with one that is in its channel") from error
+    elif name == "b":
+        main = demand("telegram/state", "a").get("id")
+        if not main:
+            raise Refused(errno.EAGAIN, "the main account is not connected. Try again when it is")
+        if main == demand("telegram/state", "b")["id"]:
+            demand("telegram/signout", "b")
+            raise Refused(errno.EINVAL, "this is the main account. Scan the code with the other one")
+    Path(f"{SIGNED_IN}{name}").touch()
+    OLD_LIST.unlink(missing_ok=True)
+    RECOVER.unlink(missing_ok=True)
+    if name == "a":
+        stop_engine()
+        run_engine()
+
+
 def close(force=True):
     """Returns False when a file is in use and force is off."""
     left = pending()
+    for name in accounts() if left == 0 else []:
+        rc("telegram/save", name, wait=60)
     if os.path.ismount(MOUNT) and run("umount", MOUNT, check=False, capture_output=True).returncode:
         if not force:
             return False
         run("umount", "-f", MOUNT, check=False)
     if MOUNT.is_dir() and not os.path.ismount(MOUNT) and not any(MOUNT.iterdir()):
         MOUNT.rmdir()  # an empty folder left behind would take files unencrypted
-    rc("core/quit")
-    for _ in range(40):
-        if rc("rc/noop") is None:
-            break
-        time.sleep(0.25)
+    stop_engine()
     if VAULT.is_dir() and os.path.ismount(VAULT):
         if run("hdiutil", "detach", "-quiet", VAULT, check=False).returncode:
             run("hdiutil", "detach", "-quiet", "-force", VAULT)
@@ -335,7 +326,7 @@ def close(force=True):
 def watch():
     """Closes the disk after sleep, or after IDLE_SECONDS without keyboard, mouse and transfers."""
     wall, mono, checked, moved = time.time(), time.monotonic(), 0, None
-    while os.path.ismount(MOUNT):
+    while VAULT.is_dir() and os.path.ismount(VAULT):
         time.sleep(2)
         now_wall, now_mono = time.time(), time.monotonic()
         if (now_wall - wall) - (now_mono - mono) > 5:  # the monotonic clock stands still in sleep
@@ -344,7 +335,7 @@ def watch():
         wall, mono = now_wall, now_mono
         if now_mono - checked < 30:
             continue
-        checked, before, moved = now_mono, moved, (rc("core/stats") or {}).get("bytes")
+        checked, before, moved = now_mono, moved, (rc("core/stats", wait=10) or {}).get("bytes")
         idle = re.search(r'"HIDIdleTime" = (\d+)', run("ioreg", "-c", "IOHIDSystem", capture_output=True, text=True).stdout)
         # Guests must not hold the disk open: their links go off first, and half a minute later nothing of theirs is running.
         away = bool(idle) and int(idle.group(1)) / 1e9 > IDLE_SECONDS and not staying()
@@ -356,83 +347,119 @@ def watch():
 # --- the second copy
 
 def copy():
-    start_server()
+    if not accounts():
+        die("unlock the disk first." if not VAULT.is_dir() or not os.path.ismount(VAULT) else "sign in to Telegram first.")
     if pending():
         print(f"Files not uploaded yet: {pending()}. Only the next copy will have them.")
     today = datetime.date.today()
     if "b" in accounts():
-        if not rclone("lsf", "a:data", capture_output=True).stdout and rclone("lsf", "b:data", capture_output=True).stdout:
+        if not demand("telegram/state", "a")["files"] and demand("telegram/state", "b")["files"]:
             die("the main account is empty and the second copy has files. Nothing was changed.")
+        demand("operations/mkdir", "b", remote="data")
         # Encrypted bytes go across as they are: no key needed. Deleted files wait in trash.
-        rclone("sync", "a:data", "b:data", "--backup-dir", f"b:trash/{today}", "--checksum", "--transfers", "2",
-               "--multi-thread-streams", "0", "--stats-one-line", "--stats", "10s", "-v" if TEST else "--progress")
-    with tempfile.TemporaryDirectory(dir=STATE) as folder:
-        dump = Path(folder) / f"index-{datetime.datetime.now():%Y-%m-%d-%H%M%S}.sql.gz"
-        text = compose("exec", "-T", "postgres", "pg_dump", "-U", "teldrive", "--clean", "--if-exists", capture_output=True).stdout
-        dump.write_bytes(gzip.compress(text))
-        for name in accounts():
-            rclone("copy", dump, f"index-{name}:")
-    if not check():
-        sys.exit(1)
+        demand("sync/sync", srcFs="a:data", dstFs="b:data", createEmptySrcDirs=True,
+               _config={"BackupDir": f"b:trash/{today}", "CheckSum": True, "Transfers": 2, "MultiThreadStreams": 0})
+        demand("operations/mkdir", "b", remote="trash")
+        for day in demand("operations/list", "b", remote="trash", opt={"dirsOnly": True})["list"]:
+            if datetime.date.fromisoformat(day["Name"]) < today - datetime.timedelta(days=KEEP_DAYS):
+                demand("operations/purge", "b", remote=day["Path"])
     for name in accounts():
-        rclone("delete", f"index-{name}:", "--min-age", f"{KEEP_DAYS}d")
-    if "b" not in accounts():
-        return
-    rclone("mkdir", "b:trash")
-    for day in rclone("lsf", "--dirs-only", "b:trash", capture_output=True, text=True).stdout.split():
-        if datetime.date.fromisoformat(day.rstrip("/")) < today - datetime.timedelta(days=KEEP_DAYS):
-            rclone("purge", f"b:trash/{day}")
+        demand("telegram/save", name)
+    return check()
 
 
 def check():
-    """Downloads a random piece of up to 5 files from every account and compares them."""
-    names = accounts()
-    rows = rclone("lsf", "-R", "--files-only", "--format", "sp", f"{names[-1]}:data", capture_output=True, text=True).stdout.splitlines()
-    bad = {}
-    for row in random.sample(rows, min(5, len(rows))):
-        size, path = row.split(";", 1)
-        piece = ["--offset", random.randrange(max(1, int(size) - 2**20)), "--count", 2**20]
-        got = {name: rclone("cat", f"{name}:data/{path}", *piece, "--retries", "1", "--low-level-retries", "3",
-                            check=False, capture_output=True) for name in names}
-        failed = [name for name in names if got[name].returncode or (not got[name].stdout and int(size))]
-        for name in failed:
-            bad[name] = "does not give the files back"
-        if not failed and got["a"].stdout != got[names[-1]].stdout:
-            bad["ab"] = "the copies differ (if you changed files since the last copy, run ./disk copy first)"
-    title = {"a": "Main account", "b": "Second copy", "ab": "Check"}
-    for name, text in bad.items():
-        print(f"WARNING. {title[name]}: {text}")
-        notify(f"{title[name]}: {text}")
-    if not rows:
-        print("Nothing to check: there are no files." if len(names) == 1 else "The second copy is empty. Save the parts list first: ./disk copy")
-    elif not bad:
-        print(f"Accounts answering: {len(names)}. Files checked: {min(5, len(rows))} of {len(rows)}, all intact.")
-    return not bad
+    """Downloads a random piece of up to 5 files from every account. The encryption notices every changed byte."""
+    names, title = accounts(), {"a": "Main account", "b": "Second copy"}
+    if not names:
+        die("unlock the disk first.")
+    good, counted = True, (0, 0)
+    for name in names:
+        try:
+            found = demand("telegram/check", "plain-" + name, files=5)
+            text = found["bad"] and "does not give the files back"
+            counted = (found["read"], found["files"])
+        except OSError as error:
+            text = "does not answer: " + error.strerror
+        if text:
+            good = False
+            print(f"WARNING. {title[name]}: {text}")
+            notify(f"{title[name]}: {text}")
+    if good:
+        print(f"Accounts answering: {len(names)}. Files checked: {counted[0]} of {counted[1]}, all intact." if counted[1] else "Nothing to check: there are no files.")
+    return good
 
 
 def status():
-    is_open = os.path.ismount(MOUNT)
-    print(f"Disk: {'unlocked, ' + str(MOUNT) if is_open else 'locked'}")
-    if is_open:
+    print(f"Disk: {'unlocked, ' + str(MOUNT) if os.path.ismount(MOUNT) else 'locked'}")
+    if os.path.ismount(MOUNT):
         print(f"Waiting to upload: {pending()}")
     for name, title in zip(accounts(), ("Main account", "Second copy")):
-        size = json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout)
-        print(f"{title}: {size['count']} files, {size['bytes'] / 1e9:.2f} GB")
+        found = rc("telegram/state", name)
+        print(f"{title}: {found['files']} files, {sum(one['bytes'] for one in found['channels']) / 1e9:.2f} GB")
 
 
-def restore(file):
-    """The index file is decrypted by rclone, so it must keep its name from the channel."""
-    file = Path(file).resolve()
-    env = dict(os.environ, RCLONE_CONFIG_LOCAL_TYPE="crypt", RCLONE_CONFIG_LOCAL_REMOTE=str(file.parent),
-               RCLONE_CONFIG_LOCAL_PASSWORD=obscure((STATE / "index-key").read_text()),
-               RCLONE_CONFIG_LOCAL_FILENAME_ENCRYPTION="off", RCLONE_CONFIG_LOCAL_DIRECTORY_NAME_ENCRYPTION="false")
-    dump = gzip.decompress(run(RCLONE, "cat", "local:" + file.name[:-len(".bin")], env=env, capture_output=True).stdout)
-    if not TEST:
-        dialog("Replace the current parts list with this one?")
-    compose("stop", "teldrive")
-    compose("exec", "-T", "postgres", "psql", "-U", "teldrive", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null", input=dump)
-    start_server()
-    print("The parts list is restored. Next: ./disk link")
+# --- from the version that used Teldrive
+
+OLD_FILES = """
+WITH RECURSIVE me AS (SELECT user_id FROM teldrive.users ORDER BY created_at, user_id LIMIT 1),
+tree AS (SELECT id, name AS path, kind, size, mod_time FROM teldrive.files JOIN me USING (user_id)
+         WHERE parent_id IS NULL AND name = 'data' AND kind = 'folder' AND status = 'active'
+         UNION ALL SELECT f.id, t.path || '/' || f.name, f.kind, f.size, f.mod_time FROM teldrive.files f JOIN tree t ON f.parent_id = t.id
+         WHERE f.status = 'active')
+SELECT json_build_object(
+  'encrypted', (SELECT bool_or(encryption) FROM teldrive.files WHERE status = 'active'),
+  'channels', (SELECT json_agg(json_build_object('id', channel_id, 'name', name, 'selected', selected)) FROM teldrive.channels JOIN me USING (user_id)),
+  'files', (SELECT json_agg(json_build_object('path', path, 'folder', kind = 'folder', 'size', coalesce(size, 0),
+      'time', (extract(epoch FROM mod_time) * 1000000)::bigint * 1000,
+      'parts', (SELECT coalesce(json_agg(json_build_object('c', p.channel_id, 'm', p.message_id, 's', coalesce(p.stored_size, p.plain_size)) ORDER BY p.part_no), '[]')
+                FROM teldrive.file_parts p WHERE p.file_id = tree.id))) FROM tree));"""
+
+
+def upgrade():
+    """The parts stay where they are in Telegram. Only the list of them moves, from Teldrive's database to the vault. Returns the password."""
+    project = "tg-cloud"
+    print("Reading Teldrive's list of parts…")
+    base = f"{project}-postgres-1"
+    try:
+        started = run("docker", "start", base, check=False, capture_output=True, text=True)
+    except FileNotFoundError:
+        die("Docker is not installed any more, and Teldrive's list of parts is in it.")
+    for _ in range(1 if started.returncode else 30):  # the database needs a moment after a start
+        done = run("docker", "exec", "-i", base, "psql", "-U", "teldrive", "-qAtv", "ON_ERROR_STOP=1", input=OLD_FILES,
+                   check=False, capture_output=True, text=True)
+        if not done.returncode:
+            break
+        time.sleep(1)
+    if done.returncode:
+        die("Teldrive's database does not answer. Start Docker and try again. " + done.stderr.strip()[-300:])
+    found = json.loads(done.stdout)
+    if found["encrypted"] or not found["files"]:
+        die("this list is not one of a disk made by this program.")
+    values = dict(line.split("=", 1) for line in OLD.read_text().splitlines() if "=" in line)
+    left = [OLD, STATE / "rclone.conf", STATE / "index-key"]
+    password = ask("Disk password:", hidden=True)
+    attach_vault(password)
+    try:
+        # Files that were not uploaded yet are known only to the old version's cache.
+        waiting = [meta for meta in VAULT.glob("cache-*/vfsMeta/**/*") if meta.is_file() and json.loads(meta.read_text()).get("Dirty")]
+        if waiting:
+            die(f"{len(waiting)} files are not in Telegram yet. Unlock the disk with the old version, wait until they are, then try again.")
+        OLD_LIST.write_text(json.dumps(found))
+        APP.write_text(json.dumps({"id": int(values["APP_ID"]), "hash": values["APP_HASH"]}))
+        (VAULT / "teldrive").mkdir(exist_ok=True)  # kept: the way back, until the new version has shown every file
+        for file in left:
+            shutil.copy2(file, VAULT / "teldrive")
+        size = re.search(r"^chunk_size = (\d+)Mi$", (STATE / "rclone.conf").read_text(), re.M)
+        if size:
+            PART_SIZE.write_text(size.group(1))
+    finally:
+        run("hdiutil", "detach", "-quiet", VAULT)
+    for file in left:
+        file.unlink()
+    run("docker", "compose", "-p", project, "stop", check=False, capture_output=True)
+    print(f"Files in the list: {sum(not one['folder'] for one in found['files'])}")
+    return password
 
 
 # --- the page in the browser
@@ -526,10 +553,10 @@ def duplicate(path, to):
             break
         to = to.with_name(f"{stem} copy{f' {n}' if n > 1 else ''}{suffix}")
     # The mount and this copy use the same remote, so the file name is encrypted the same way.
-    done = rc("sync/copy", f"srcFs=disk:{source}", f"dstFs=disk:{place(to)}", "createEmptySrcDirs=true") if path.is_dir() else \
-        rc("operations/copyfile", "srcFs=disk:", f"srcRemote={source}", "dstFs=disk:", f"dstRemote={place(to)}")
+    done = rc("sync/copy", srcFs=f"disk:{source}", dstFs=f"disk:{place(to)}", createEmptySrcDirs=True) if path.is_dir() else \
+        rc("operations/copyfile", srcFs="disk:", srcRemote=source, dstFs="disk:", dstRemote=place(to))
     within = place(to.parent)
-    rc("vfs/refresh", *([] if within == "." else [f"dir={within}"]))
+    rc("vfs/refresh", **({} if within == "." else {"dir": within}))
     touch = to.with_name(NOTES.name + ".touch")  # macOS remembers the list of a folder for seconds, its own change there makes it look again
     touch.touch()
     touch.unlink(missing_ok=True)
@@ -696,8 +723,8 @@ class Tunnel:
 
 def storage():
     """What the Storage page shows besides the files themselves."""
-    channels = json.loads(teldrive("a", "GET", "/storage/stats"))["channels"]
-    return {"parts": sum(channel["partCount"] for channel in channels), "stored": sum(channel["storedBytes"] for channel in channels),
+    channels = demand("telegram/state", "a")["channels"]
+    return {"parts": sum(channel["parts"] for channel in channels), "stored": sum(channel["bytes"] for channel in channels),
             "channels": [channel["name"] for channel in channels], "trash": sum(item["size"] for item in every_file(TRASH)) if TRASH.is_dir() else 0,
             "cache": ((rc("vfs/stats") or {}).get("diskCache") or {}).get("bytesUsed", 0), "free": shutil.disk_usage(STATE).free}
 
@@ -744,8 +771,8 @@ def picture(path, side, page=""):
 
 
 class Panel:
-    """What the page shows. Slow answers are kept for 30 seconds, one action runs at a time."""
-    ACTIONS = {"open": ["open"], "close": ["close"], "copy": ["copy"], "check": ["check"], "link": ["close", "link"]}
+    """What the page shows. Slow answers are kept for 5 seconds, one action runs at a time."""
+    ACTIONS = {"open": ["open"], "close": ["close"], "copy": ["copy"], "check": ["check"]}
 
     def __init__(self):
         self.lock, self.slow, self.slow_at, self.job = threading.Lock(), {}, 0, None
@@ -770,23 +797,18 @@ class Panel:
 
     def copies(self):
         with self.lock:
-            if time.monotonic() - self.slow_at > 30 or not self.slow:
-                try:
-                    titles = sql("SELECT coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()
-                    sizes = [json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout) for name in accounts()]
-                    index = rclone("lsf", "index-a:", check=False, capture_output=True, text=True).stdout.split()
-                    changed = sql("SELECT floor(extract(epoch FROM max(f.updated_at))) FROM teldrive.files f LEFT JOIN teldrive.files p ON p.id = f.parent_id"
-                                  " WHERE f.kind = 'file' AND f.status = 'active' AND p.name IS DISTINCT FROM 'index'"
-                                  " AND f.user_id = (SELECT user_id FROM teldrive.users ORDER BY created_at, user_id LIMIT 1);")
-                    self.slow = {"server": True, "signedIn": len(titles), "index": max(index)[6:23] if index else None, "changed": int(changed or 0),
-                                 "accounts": [{"title": t, "bytes": s["bytes"]} for t, s in zip(titles, sizes)]}
-                except (subprocess.CalledProcessError, ValueError):
-                    self.slow = {"server": False}
-                self.slow_at = time.monotonic()
+            if time.monotonic() - self.slow_at > 5:
+                states = {name: rc("telegram/state", name, wait=10) for name in accounts() or ["a"]} if os.path.ismount(VAULT) else {}
+                main = states.get("a") or {}
+                self.slow, self.slow_at = {
+                    "accounts": [{"title": one.get("name", ""), "online": one["online"], "signedIn": one["signedIn"], "premium": one.get("premium", False),
+                                  "bytes": sum(channel["bytes"] for channel in one["channels"])} for name, one in states.items() if one and name in accounts()],
+                    "saved": main.get("saved", 0), "behind": bool(main.get("unsaved") and main.get("changed", 0) < time.time() - 120),
+                    "limit": main.get("limit", PART), "channels": main.get("channels", [])}, time.monotonic()
             return self.slow
 
     def state(self, folder):
-        state = dict(self.copies(), open=os.path.ismount(MOUNT), job=self.job, part=part_size(), teldrive=api_url(), mount=str(MOUNT))
+        state = dict(self.copies(), open=os.path.ismount(MOUNT), vault=os.path.ismount(VAULT), job=self.job, part=part_size(), mount=str(MOUNT))
         if state["open"]:
             state["readOnly"] = bool(os.statvfs(MOUNT).f_flag & os.ST_RDONLY)
             state["items"] = listing(folder)
@@ -806,7 +828,8 @@ class Panel:
 
 
 class Page(http.server.BaseHTTPRequestHandler):
-    panel, tunnel, token, file_key = Panel(), Tunnel(), "", secrets.token_urlsafe(24)
+    arriving = {}  # new files on their way in, by name
+    panel, tunnel, signing, token, file_key = Panel(), Tunnel(), threading.Lock(), "", secrets.token_urlsafe(24)
     server_version, sys_version = "disk", ""
 
     def head(self, code, kind, length, policy=None, **extra):
@@ -853,6 +876,41 @@ class Page(http.server.BaseHTTPRequestHandler):
                 left -= len(block)
                 self.moved(len(block))
 
+    def part(self, query):
+        """Counts from the next part on."""
+        size = min(max(LEAST, int(query["size"])), demand("telegram/state", "a")["limit"])
+        PART_SIZE.write_text(str(size))
+        for name in accounts():
+            demand("telegram/part", name, size=size)
+        return {"part": size}
+
+    def channels(self, query):
+        """With an id: new files go there from now on. Without: makes a private channel."""
+        demand("telegram/channel", "a", **({"id": int(query["id"])} if "id" in query else {"name": query["name"][:120]}))
+        return {}
+
+    def signin(self, query):
+        """Asked again and again while the code is on the page."""
+        name = "b" if query.get("account") == "b" else "a"
+        with self.signing:
+            found = demand("telegram/signin", name)
+            if found["signedIn"]:
+                try:
+                    signed_in(name)
+                except SystemExit as error:  # the disk did not start: the page has to say so
+                    raise Refused(errno.EIO, str(error).removeprefix("Error: ").splitlines()[0].rstrip(".:")) from error
+            return found
+
+    def password(self, query):
+        """Typed in a macOS window: the page never sees it."""
+        name = "b" if query.get("account") == "b" else "a"
+        try:
+            given = ask("The password of two-step verification in Telegram:", hidden=True)
+        except SystemExit:
+            return {}
+        demand("telegram/password", name, password=given)
+        return {}
+
     def moved(self, count):
         """After every block of a transfer. A guest's transfer can end here."""
 
@@ -878,15 +936,11 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(200, dict(self.panel.state(path), key=self.file_key))
         if route == ("POST", "/api/do") and query.get("action") in Panel.ACTIONS:
             return self.answer(202 if self.panel.do(query["action"]) else 409, {})
-        if route == ("GET", "/api/channels"):
-            return self.answer(200, {"channels": json.loads(teldrive("a", "GET", "/channels"))["items"],
-                                     "bots": int(sql("SELECT count(*) FROM teldrive.bots;"))})
-        if route == ("POST", "/api/part") and int(query.get("size", 0)) in PARTS:  # the disk reads this when it is unlocked
-            CONF.write_text(re.sub(r"^chunk_size = .+$", f"chunk_size = {int(query['size'])}Mi", CONF.read_text(), flags=re.M))
-            return self.answer(200, {})
-        if route == ("POST", "/api/channels"):  # with an id: new files go there from now on; without: makes a private channel
-            teldrive("a", "POST", f"/channels/{int(query['id'])}/select" if "id" in query else "/channels", {"name": query.get("name", "")})
-            return self.answer(200, {})
+        if route[0] == "POST" and route[1] in ("/api/part", "/api/channels", "/api/signin", "/api/password"):
+            self.panel.slow_at = 0
+            if not os.path.ismount(VAULT):
+                return self.answer(409, {"error": "The disk is locked."})
+            return self.answer(200, getattr(self, route[1][5:])(query))
         if not os.path.ismount(MOUNT):
             return self.answer(409, {"error": "The disk is locked."})
         if route == ("GET", "/api/all"):
@@ -965,6 +1019,17 @@ class Page(http.server.BaseHTTPRequestHandler):
         left = int(self.headers.get("Content-Length", -1))
         if left < 0 or path.name.startswith("._"):
             return self.answer(400, {"error": "This file cannot be added."})
+        name = str(path).casefold()
+        if self.arriving.setdefault(name, self) is not self:  # "x" alone lets two through: the mount does not decide between them
+            raise FileExistsError(path.name)
+        try:
+            self.write(path, left)
+        finally:
+            del self.arriving[name]
+        self.received(path)
+        self.answer(201, {})
+
+    def write(self, path, left):
         file = open(path, "xb")
         mine = os.fstat(file.fileno()).st_ino
         try:
@@ -981,8 +1046,6 @@ class Page(http.server.BaseHTTPRequestHandler):
                 if path.stat().st_ino == mine:  # not another file that took this name meanwhile
                     path.unlink()
             raise
-        self.received(path)
-        self.answer(201, {})
 
     def received(self, path):
         pass
@@ -996,7 +1059,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             self.answer(409, {"error": f"“{Path(error.filename or error.args[0]).name}” is already here."})
         except BlockingIOError as error:
             self.answer(409, {"error": error.strerror})
-        except (OSError, StopIteration, ValueError, subprocess.SubprocessError) as error:
+        except Refused as error:
+            self.answer(500, {"error": f"{error.strerror[:1].upper()}{error.strerror[1:]}."})
+        except (OSError, StopIteration, KeyError, ValueError, subprocess.SubprocessError) as error:
             self.close_connection = True
             self.answer(500, {"error": f"The disk did not answer: {getattr(error, 'strerror', None) or 'try again'}"})
 
@@ -1129,8 +1194,8 @@ def serve():
         Page.tunnel.stop()
 
 
-def web():
-    if not CONF.exists():
+def web(place=""):
+    if not IMAGE.exists():
         die("run ./disk init first")
     address = f"http://127.0.0.1:{WEB_PORT}/"
 
@@ -1155,8 +1220,8 @@ def web():
         run("open", f"{address}#{web_token()}", check=False)
 
 
-COMMANDS = {"init": init, "link": link, "open": open_disk, "close": close, "copy": copy, "check": check,
-            "status": status, "restore": restore, "web": web, "_watch": watch, "_serve": serve}
+COMMANDS = {"init": init, "open": open_disk, "close": close, "copy": copy, "check": check,
+            "status": status, "web": web, "_watch": watch, "_serve": serve}
 
 if __name__ == "__main__":
     os.umask(0o077)

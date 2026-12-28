@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Runs the whole disk without Telegram: Teldrive keeps the "channels" in a Docker volume.
+"""Runs the whole disk without Telegram: engine/faketelegram plays it on this Mac.
 
-Uses its own state folder, port, mount point and Docker project, and removes them at the end.
+Uses its own state folder, port and mount point, and removes them at the end. Needs Go. The engine itself: engine/test.py
+./test.py upgrade: only the move from the version with Teldrive.
 """
 import hashlib, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
@@ -9,13 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 WORK = Path(tempfile.mkdtemp(prefix="tgc-"))
 STATE, MOUNT = WORK / "s", WORK / "m"
-ENV = dict(os.environ, TGC_TEST="1", TGC_STATE=str(STATE), TGC_MOUNT=str(MOUNT), TGC_PORT="8792", TGC_IDLE="99999", TGC_WEB_PORT="8793",
+PORT = int(os.environ.get("TGC_TEST_PORT", 8793))
+ENV = dict(os.environ, TGC_TEST="1", TGC_STATE=str(STATE), TGC_MOUNT=str(MOUNT), TGC_FAKE=str(WORK / "telegram/fake.json"), TGC_IDLE="99999", TGC_WEB_PORT=str(PORT),
            TGC_TAILSCALE=str(WORK / "tailscale"))
-SQL_STORED = """SELECT count(*) FROM teldrive.upload_parts p JOIN teldrive.upload_sessions s ON s.id = p.upload_id
-                WHERE s.state = 'open' AND p.state = 'stored' AND s.user_id = 101;"""
 PASSWORD = "correct horse battery"
-COMPOSE = ["docker", "compose", "-p", "tg-cloud-test", "--env-file", str(STATE / "env"),
-           "-f", str(ROOT / "compose.yaml"), "-f", str(ROOT / "compose.test.yaml")]
 SECRET_NAME, SECRET_TEXT = "passport-scan.txt", b"TOP-SECRET-CONTENT " * 5000
 
 
@@ -26,22 +24,53 @@ def disk(*args, text="", ok=True):
     return done.stdout + done.stderr
 
 
-def compose(*args, **kw):
-    return subprocess.run([*COMPOSE, *args], check=True, capture_output=True, **kw).stdout
+def play():
+    """Starts the server that plays Telegram."""
+    (WORK / "telegram").mkdir()
+    subprocess.run(["go", "build", "-o", str(WORK / "faketelegram"), "./faketelegram"], cwd=ROOT / "engine", check=True)
+    subprocess.Popen([str(WORK / "faketelegram"), str(WORK / "telegram")])
+    for _ in range(100):
+        if (WORK / "telegram/fake.json").exists():
+            return
+        time.sleep(0.1)
+    raise AssertionError("the fake Telegram did not start")
 
 
-def sql(text):
-    return compose("exec", "-T", "postgres", "psql", "-U", "teldrive", "-qAt", input=text.encode()).decode().strip()
-
-
-def channels(command):
-    """Runs a command over everything the fake Telegram holds."""
-    return subprocess.run(["docker", "run", "--rm", "-v", "tg-cloud-test_telegram:/t:ro", "postgres:16-alpine",
-                           "sh", "-c", command], capture_output=True).stdout
+def telegram(path, **values):
+    control = json.loads((WORK / "telegram/fake.json").read_text())["Control"]
+    raw = urllib.request.urlopen(f"http://127.0.0.1:{control}{path}?" + urllib.parse.urlencode(values)).read()
+    return json.loads(raw) if raw else None
 
 
 def in_channels(needle):
-    return channels(f"grep -rlaF '{needle}' /t")
+    """In what was sent, or in the names of the messages."""
+    return subprocess.run(["grep", "-rlaF", needle, str(WORK / "telegram")], capture_output=True).stdout or needle in json.dumps(telegram("/state"))
+
+
+def engine(name="a", command="state", **values):
+    """What the engine knows about an account."""
+    return json.loads(subprocess.run(["curl", "-sf", "--unix-socket", str(STATE / "rc.sock"), f"http://x/telegram/{command}", "-H", "Content-Type: application/json",
+                                      "-d", json.dumps(dict(values, fs=name + ":"))], check=True, capture_output=True, text=True).stdout)
+
+
+def sign_in(user, account="a"):
+    """As the page does it: a code, the phone scans it, the password when the account has one."""
+    disk("web")
+    scanned = False
+    for _ in range(200):
+        code, raw = page("POST", f"/api/signin?account={account}")
+        got = json.loads(raw or "{}")
+        if code != 200 or got["signedIn"]:
+            break
+        if got.get("url") and not scanned:
+            assert got["qr"].startswith("iVBOR")                 # a PNG
+            telegram("/scan", url=got["url"], user=user)
+            scanned = True
+        if got["password"]:                                     # the window is not there in the test: straight to the engine
+            engine(account, "password", password="cloud password")
+        time.sleep(0.1)
+    stop_page()
+    return code
 
 
 def setup(*extra, recovery=None):
@@ -67,15 +96,15 @@ def wait_uploaded():
     for _ in range(300):
         if "Waiting to upload: 0" in disk("status"):
             return
-        time.sleep(2)
+        time.sleep(0.5)
     raise AssertionError("upload did not finish")
 
 
 def write_big(name):
-    """1 GB of random bytes: 16 parts in the channel (tests use small parts)."""
+    """150 MB of random bytes: 19 parts in the channel (tests use small parts)."""
     value = hashlib.sha256()
     with open(MOUNT / name, "wb") as file:
-        for _ in range(1000):
+        for _ in range(150):
             block = os.urandom(2**20)
             value.update(block)
             file.write(block)
@@ -84,10 +113,10 @@ def write_big(name):
 
 def wait_half_uploaded():
     for _ in range(900):
-        if int(sql(SQL_STORED)):
+        if engine()["loose"] > 1:
             return
-        time.sleep(0.2)
-    raise AssertionError("no part was stored while the upload was open")
+        time.sleep(0.1)
+    raise AssertionError("no part was stored while the upload was running")
 
 
 def digest(path):
@@ -98,9 +127,9 @@ def digest(path):
     return value.hexdigest()
 
 
-def page(method, path, host="127.0.0.1:8793", body=None, key=True):
+def page(method, path, host=f"127.0.0.1:{PORT}", body=None, key=True):
     headers = {"Host": host, "X-Token": (STATE / "web-token").read_text() if key else "wrong"}
-    request = urllib.request.Request("http://127.0.0.1:8793" + urllib.parse.quote(path, safe="/?=&"), body, headers, method=method)
+    request = urllib.request.Request(f"http://127.0.0.1:{PORT}" + urllib.parse.quote(path, safe="/?=&"), body, headers, method=method)
     try:
         with urllib.request.urlopen(request) as answer:
             return answer.status, answer.read()
@@ -108,17 +137,9 @@ def page(method, path, host="127.0.0.1:8793", body=None, key=True):
         return error.code, b""
 
 
-def list_is_behind():
-    """What the page tells: were files uploaded after the parts list was saved?"""
-    disk("web")
-    state = json.loads(page("GET", "/api/state")[1])
-    stop_page()
-    return state["changed"] > time.mktime(time.strptime(state["index"], "%Y-%m-%d-%H%M%S"))
-
-
 def guest(method, path, body=None, cookie=""):
     """Someone on the internet who has a link: another port, and no key."""
-    request = urllib.request.Request("http://127.0.0.1:8798" + urllib.parse.quote(path, safe="/?=&%"), body, {"Cookie": cookie}, method=method)
+    request = urllib.request.Request(f"http://127.0.0.1:{PORT + 5}" + urllib.parse.quote(path, safe="/?=&%"), body, {"Cookie": cookie}, method=method)
     try:
         with urllib.request.urlopen(request) as answer:
             return answer.status, answer.read(), answer.headers
@@ -183,7 +204,7 @@ def check_links():
 
     # Turning a link off ends what is still running through it, and leaves no half of a file.
     brief = link("Trip/Day 2", add=True)
-    line = socket.create_connection(("127.0.0.1", 8798), timeout=20)
+    line = socket.create_connection(("127.0.0.1", PORT + 5), timeout=20)
     line.sendall(f"PUT /s/{brief}/file?path=half.bin HTTP/1.0\r\nContent-Length: 90000000\r\n\r\n".encode() + bytes(2**20))
     time.sleep(1.5)
     assert (MOUNT / "Trip/Day 2/half.bin").exists() and page("POST", f"/api/unlink?link={brief}")[0] == 200
@@ -198,10 +219,11 @@ def check_links():
     assert not (MOUNT / "Trip/Day 2/half.bin").exists()
 
     # The same new name twice at the same moment: one of them wins, the other is told.
-    answers = []
-    threads = [threading.Thread(target=lambda n=n: answers.append(guest("PUT", f"/s/{both}/file?path=race.txt", b"%d" % n * 9)[0])) for n in range(4)]
-    [thread.start() for thread in threads], [thread.join() for thread in threads]
-    assert sorted(answers) == [201, 409, 409, 409], answers
+    for turn in range(12):
+        answers = []
+        threads = [threading.Thread(target=lambda n=n: answers.append(guest("PUT", f"/s/{both}/file?path=race{turn}.txt", b"%d" % n * 9)[0])) for n in range(4)]
+        [thread.start() for thread in threads], [thread.join() for thread in threads]
+        assert sorted(answers) == [201, 409, 409, 409], (turn, answers)
 
     # A password: asked for everything, a ticket is good for its own link, five wrong tries close the door.
     assert page("POST", "/api/link?path=Trip/Day 2", body=json.dumps({"password": "1234567"}).encode())[0] == 500
@@ -241,7 +263,7 @@ def check_links():
     wait_tunnel(False)
     (STATE / "links-away").unlink()
     wait_tunnel(True)
-    os.kill(int(subprocess.run(["lsof", "-tnP", "-iTCP:8793", "-sTCP:LISTEN"], capture_output=True, text=True).stdout), signal.SIGKILL)
+    os.kill(int(subprocess.run(["lsof", "-tnP", f"-iTCP:{PORT}", "-sTCP:LISTEN"], capture_output=True, text=True).stdout), signal.SIGKILL)
     wait_tunnel(False)
     disk("web")
     wait_tunnel(True)
@@ -255,7 +277,7 @@ def check_page():
     disk("web")
     assert page("GET", "/", key=False)[0] == 200              # the page itself holds nothing secret
     assert page("GET", "/api/state", key=False)[0] == 403
-    assert page("GET", "/api/state", host="evil.example:8793")[0] == 403
+    assert page("GET", "/api/state", host=f"evil.example:{PORT}")[0] == 403
     assert page("GET", "/api/state?path=../s")[0] == 400
     assert page("PUT", "/api/file?path=../evil.txt", body=b"x")[0] == 400 and not (WORK / "evil.txt").exists()
     assert page("PUT", "/api/file?path=счёт.txt", body=b"from the page")[0] == 201
@@ -269,7 +291,7 @@ def check_page():
     (MOUNT / "evil.html").write_bytes(b"<script>steal()</script>")
     reading = f"key={state['key']}"
     assert page("GET", f"/api/file?path=evil.html&{reading}", key=False) == (200, b"<script>steal()</script>")
-    with urllib.request.urlopen(f"http://127.0.0.1:8793/api/file?path=evil.html&{reading}") as answer:
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/file?path=evil.html&{reading}") as answer:
         assert answer.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
     assert page("GET", f"/api/state?{reading}", key=False)[0] == 403
     assert page("POST", f"/api/trash?path=evil.html&{reading}", key=False)[0] == 403
@@ -325,44 +347,51 @@ def check_page():
 
     # Channels and the part size.
     assert json.loads(page("GET", "/api/storage")[1])["parts"] > 0
-    lines = json.loads(page("GET", "/api/channels")[1])
-    assert [line["selected"] for line in lines["channels"]] == [True], lines
-    for size in ("4000", "2016", "500", "48", "x"):           # over the limit, not a multiple of 16, under it, not a number
-        assert page("POST", f"/api/part?size={size}")[0] in (400, 500), size
-    assert "chunk_size = 64Mi" in (STATE / "rclone.conf").read_text()
-    assert page("POST", "/api/part?size=496")[0] == 200 and json.loads(page("GET", "/api/state")[1])["part"] == 496
-    assert page("POST", "/api/part?size=64")[0] == 200 and "chunk_size = 64Mi" in (STATE / "rclone.conf").read_text()
+    state = json.loads(page("GET", "/api/state")[1])
+    assert [(line["name"], line["selected"]) for line in state["channels"]] == [("Telegram Disk", True)] and state["limit"] == 2000, state["channels"]
+    assert state["accounts"][0]["title"] == "first" and not state["accounts"][0]["premium"]
+    assert page("POST", "/api/part?size=x")[0] == 500
+    for size, kept in ((4000, 2000), (2, 8), (501, 501), (8, 8)):         # over the limit, under it, any number between
+        assert page("POST", f"/api/part?size={size}")[0] == 200
+        assert json.loads(page("GET", "/api/state")[1])["part"] == kept
+    assert page("POST", "/api/channels?name=More")[0] == 200
+    state = json.loads(page("GET", "/api/state")[1])
+    assert {line["name"]: line["selected"] for line in state["channels"]} == {"Telegram Disk": False, "More": True}
+    first = next(line["id"] for line in state["channels"] if line["name"] != "More")
+    assert page("POST", f"/api/channels?id={first}")[0] == 200 and page("POST", "/api/channels?id=5")[0] == 500
     check_links()
     stop_page()
 
 
 def stop_page():
-    found = subprocess.run(["lsof", "-tnP", "-iTCP:8793", "-sTCP:LISTEN"], capture_output=True, text=True).stdout
+    found = subprocess.run(["lsof", "-tnP", f"-iTCP:{PORT}", "-sTCP:LISTEN"], capture_output=True, text=True).stdout
     for pid in found.split():
         os.kill(int(pid), signal.SIGTERM)
 
 
 def main():
+    play()
     recovery = setup()
     assert len(recovery.replace(" ", "")) == 56
     disk("init", ok=False)                                   # never overwrites keys
-    disk("link", ok=False)                                   # nobody signed in yet
-    sql("INSERT INTO teldrive.users (user_id, username) VALUES (101, 'first');")
-    assert "There is no second copy yet" in disk("link")           # one account is enough to start
-    disk("open", text=PASSWORD + "\n")
+    assert os.path.ismount(STATE / "vault") and not os.path.ismount(MOUNT)      # nobody signed in: no disk to put files on yet
+    disk("copy", ok=False)
+    assert sign_in("first") == 200
+    assert os.path.ismount(MOUNT)
     (MOUNT / "early.txt").write_bytes(b"early")
     time.sleep(5)
     wait_uploaded()
-    disk("link", ok=False)                                   # would replace the key the open disk uses
+    assert "Accounts answering: 1" in disk("copy")
     disk("close")
-    disk("copy")
-    disk("open", "b", ok=False)
-    sql("INSERT INTO teldrive.users (user_id, username) VALUES (202, 'second');")
-    assert "Second copy: second" in disk("link")
+    assert "unlock the disk first" in disk("copy", ok=False)
+    disk("open", "b", text=PASSWORD + "\n", ok=False)         # there is none yet
+    assert not os.path.ismount(STATE / "vault")
 
     assert "password is wrong" in disk("open", text="wrong password\n", ok=False)
     assert not os.path.ismount(STATE / "vault")
     disk("open", text=PASSWORD + "\n")
+    assert sign_in("first", "b") == 500                      # the same account is no second copy
+    assert sign_in("second", "b") == 200
     (MOUNT / "docs").mkdir()
     (MOUNT / "docs" / SECRET_NAME).write_bytes(SECRET_TEXT)
     downloaded = WORK / "downloaded.txt"
@@ -375,35 +404,36 @@ def main():
     want = {"big.bin": write_big("big.bin")}
     time.sleep(5)
     wait_uploaded()
+    assert engine()["channels"][1]["parts"] >= 17, engine()
     disk("close")
     assert not MOUNT.exists() and not os.path.ismount(STATE / "vault")
     assert not in_channels("TOP-SECRET") and not in_channels("passport") and not in_channels("big.bin")
-    assert subprocess.run(["grep", "-rlaE", "TOP-SECRET|passport-scan", str(STATE)], capture_output=True).stdout == b""
-    parts = int(sql("SELECT count(*) FROM teldrive.file_parts;"))
-    assert parts >= 17, parts
+    assert subprocess.run(["grep", "-rlaE", "TOP-SECRET|passport-scan|" + "0" * 32, str(STATE)], capture_output=True).stdout == b""
 
-    # Closed in the middle of an upload: it starts again after opening.
+    # Closed in the middle of an upload: it starts again after opening, and what was sent is not left in the channel.
     disk("open", text=PASSWORD + "\n")
+    telegram("/do", slow=50)
     want["closed.bin"] = write_big("closed.bin")
     wait_half_uploaded()
     assert "Files not uploaded yet: 1" in disk("close")
+    telegram("/do", slow=0)
     disk("open", text=PASSWORD + "\n")
-    assert int(sql(SQL_STORED)) == 0
     wait_uploaded()
 
-    # The server restarts in the middle of an upload: rclone retries by itself.
+    # The line breaks in the middle of an upload: it goes on by itself.
+    telegram("/do", slow=50)
     want["restart.bin"] = write_big("restart.bin")
     wait_half_uploaded()
-    compose("restart", "-t", "1", "teldrive")
+    telegram("/do", drop=1, slow=0)
     time.sleep(5)
     wait_uploaded()
-    disk("close")
-
-    assert list_is_behind()
     disk("copy")
+    assert not engine()["unsaved"] and not engine()["loose"]
+    disk("close")
     assert in_channels("index-")                             # proves the search above can find names
-    assert int(sql("SELECT count(DISTINCT channel_id) FROM teldrive.channels;")) == 2
-    assert not list_is_behind()
+    held = {c["Members"][0]: len(c["Posts"]) for c in telegram("/state")["channels"] if c["Posts"]}
+    assert sorted(held) == [501, 502], held
+
     disk("open", "b", text=PASSWORD + "\n")
     assert {name: digest(MOUNT / name) for name in want} == want
     assert (MOUNT / "docs" / SECRET_NAME).read_bytes() == SECRET_TEXT
@@ -420,47 +450,103 @@ def main():
     (MOUNT / "closed.bin").unlink()
     want.pop("closed.bin")
     time.sleep(3)
-    disk("close")
     disk("copy")
-    trash = subprocess.run([str(ROOT / "bin/rclone"), "--config", str(STATE / "rclone.conf"), "lsf", "-R", "--files-only",
-                            "--min-size", "900M", "b:trash"], capture_output=True, text=True).stdout
-    assert len(trash.splitlines()) == 1, trash               # macOS also keeps a tiny ._ file next to it
+    assert engine("b")["channels"][0]["parts"] - sum(line["parts"] for line in engine()["channels"]) >= 16, (engine(), engine("b"))
+    disk("close")
 
-    # The Mac and the database are lost. Left: the channels and the paper key.
-    documents = json.loads(channels("cat /t/state.json"))["documents"].values()
-    name, document = max((d["fileName"], d["id"]) for d in documents if d["fileName"].startswith("index-"))
-    saved = WORK / name
-    saved.write_bytes(channels(f"cat /t/documents/{document}.bin"))
-    compose("down")
-    subprocess.run(["docker", "volume", "rm", "tg-cloud-test_db"], check=True, capture_output=True)
+    # The Mac is lost. Left: the channels and the paper key.
     shutil.rmtree(STATE)
     setup("--recover", recovery=recovery)
-    disk("restore", str(saved))
-    disk("link")
-    disk("open", text=PASSWORD + "\n")
+    telegram("/do", deaf=1)  # nothing can be looked for: no empty disk instead
+    assert sign_in("first") == 500 and not os.path.ismount(MOUNT)
+    telegram("/do", deaf=0)
+    assert sign_in("first") == 200
     assert {name: digest(MOUNT / name) for name in want} == want
     assert (MOUNT / "docs" / SECRET_NAME).read_bytes() == SECRET_TEXT
     assert (MOUNT / ("я" * 126)).read_bytes() == b"long name"
-    disk("close")
 
     # The main channel is gone: the check says so and the second copy still opens.
-    channel = int(sql("SELECT channel_id FROM teldrive.channels WHERE user_id = 101;"))
-    compose("stop", "-t", "2", "teldrive")
-    state = json.loads(channels("cat /t/state.json"))
-    state["messages"] = {key: m for key, m in state["messages"].items() if m["channelId"] != channel}
-    subprocess.run(["docker", "run", "--rm", "-i", "-v", "tg-cloud-test_telegram:/t", "postgres:16-alpine", "sh", "-c",
-                    "cat > /t/state.json"], input=json.dumps(state).encode(), check=True)
-    compose("start", "teldrive")
-    time.sleep(3)
-    assert "Main account: does not give the files back" in disk("copy", ok=False)
+    assert sign_in("second", "b") == 200
+    disk("copy")
+    telegram("/do", forget=501)
+    assert "Main account: does not give the files back" in disk("check", ok=False)
+    disk("close")
     disk("open", "b", text=PASSWORD + "\n")
     assert {name: digest(MOUNT / name) for name in want} == want
     disk("close")
 
 
+def upgrade():
+    """An installation of the old version, made by hand, and a "docker" that answers with its list of parts."""
+    play()
+    setup()
+    assert sign_in("first") == 200
+    want = {}
+    for name, size in (("Папка/фото.jpg", 3_000_000), ("small.txt", 11), ("empty", 0), ("Папка/two parts", 12_000_000)):
+        (MOUNT / name).parent.mkdir(exist_ok=True)
+        want[name] = os.urandom(size)
+        (MOUNT / name).write_bytes(want[name])
+        time.sleep(4)                                        # one after another: their messages must not mix
+        wait_uploaded()
+    entries = json.loads(subprocess.run(["curl", "-sf", "--unix-socket", str(STATE / "rc.sock"), "http://x/operations/list", "-H", "Content-Type: application/json",
+                                         "-d", json.dumps({"fs": "a:", "remote": "", "opt": {"recurse": True}})], check=True, capture_output=True).stdout)["list"]
+    disk("close")
+    line = telegram("/state")["channels"][0]
+    posts, files = [post for post in line["Posts"] if not post["Name"].startswith("index-")], []
+    for entry in entries:
+        parts, left = [], 0 if entry["IsDir"] else entry["Size"]
+        while left:                                          # the last part has the rest of the size, the ones before it are full
+            size = left if left <= 8 * 2**20 else 8 * 2**20
+            post = next(post for post in posts if post["Size"] == size)
+            posts.remove(post)
+            parts.append({"c": line["ID"], "m": post["ID"], "s": size})
+            left -= size
+        files.append({"path": entry["Path"], "folder": entry["IsDir"], "size": max(0, entry["Size"]), "time": 1_700_000_000_000_000_000, "parts": parts})
+    (WORK / "list.json").write_text(json.dumps({"encrypted": False, "channels": [{"id": line["ID"], "name": "Old", "selected": True}], "files": files}))
+
+    subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-stdinpass", "-mountpoint", str(STATE / "vault"), str(STATE / "vault.sparsebundle")],
+                   input=PASSWORD.encode(), check=True)
+    for left_over in ("account-a", "cache-a"):
+        shutil.rmtree(STATE / "vault" / left_over)
+    for left_over in ("signed-in-a", "app.json", "rclone.conf"):
+        (STATE / "vault" / left_over).unlink()
+    dirty = STATE / "vault/cache-a/vfsMeta/disk/x"
+    dirty.parent.mkdir(parents=True)
+    dirty.write_text('{"Dirty": true}')
+    subprocess.run(["hdiutil", "detach", "-quiet", str(STATE / "vault")], check=True)
+    (STATE / "env").write_text("PORT=1\nAPP_ID=12345\nAPP_HASH=" + "0" * 32 + "\n")
+    (STATE / "rclone.conf").write_text("[a]\nchunk_size = 512Mi\n")
+    (STATE / "index-key").write_text("old")
+    (WORK / "bin").mkdir()
+    (WORK / "bin/docker").write_text(f'#!/bin/sh\ncase "$*" in *psql*) cat >/dev/null; cat "{WORK}/list.json";; esac\n')
+    (WORK / "bin/docker").chmod(0o755)
+    ENV["PATH"] = f"{WORK}/bin:" + ENV["PATH"]
+
+    assert "1 files are not in Telegram yet" in disk("open", text=PASSWORD + "\n", ok=False) and (STATE / "env").exists()
+    subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-stdinpass", "-mountpoint", str(STATE / "vault"), str(STATE / "vault.sparsebundle")],
+                   input=PASSWORD.encode(), check=True)
+    shutil.rmtree(STATE / "vault/cache-a")
+    subprocess.run(["hdiutil", "detach", "-quiet", str(STATE / "vault")], check=True)
+    disk("open", text=PASSWORD + "\n")
+    assert not [name for name in ("env", "rclone.conf", "index-key", "teldrive") if (STATE / name).exists()]
+    assert sorted(file.name for file in (STATE / "vault/teldrive").iterdir()) == ["env", "index-key", "rclone.conf"]
+    assert not os.path.ismount(MOUNT)
+    sent = telegram("/state")["sent"]
+    # A part that does not come back: the disk does not appear, and nothing is lost by trying again.
+    broken = next(file for file in files if file["size"] > 10_000_000)["parts"][0]
+    telegram("/do", channel=broken["c"], **{"break": broken["m"]}, all=1)
+    assert sign_in("first") == 500 and not os.path.ismount(MOUNT)
+    telegram("/do", channel=broken["c"], **{"break": broken["m"]}, all=1)
+    assert sign_in("first") == 200
+    assert {name: (MOUNT / name).read_bytes() for name in want} == want
+    assert telegram("/state")["sent"] - sent < 1_000_000
+    disk("close")
+    assert not (STATE / "env").exists() and len(telegram("/state")["channels"]) == 1
+
+
 if __name__ == "__main__":
     try:
-        main()
+        upgrade() if "upgrade" in sys.argv else main()
         print("ALL OK")
     finally:
         if "--keep" in sys.argv:
@@ -468,7 +554,6 @@ if __name__ == "__main__":
         else:
             stop_page()
             subprocess.run([str(ROOT / "disk"), "close"], env=ENV, capture_output=True)
-            if (STATE / "env").exists():
-                subprocess.run([*COMPOSE, "down", "-v"], capture_output=True)
+            subprocess.run(["pkill", "-f", str(WORK / "faketelegram")])
             if not os.path.ismount(MOUNT) and not os.path.ismount(STATE / "vault"):
                 shutil.rmtree(WORK)

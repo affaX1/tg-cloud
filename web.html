@@ -173,8 +173,16 @@
   .settings section > .wide { grid-column: 1 / -1; grid-row: auto; justify-self: start; flex-wrap: wrap; gap: 2px; margin-top: 8px; }
   .slide { display: flex; align-items: center; gap: 16px; }
   .settings section > .slide { justify-self: stretch; }
-  .slide input { flex: 1; min-width: 0; height: 20px; border-radius: 10px; accent-color: var(--accent); }
-  .slide output { min-width: 64px; text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .slide [type=range] { flex: 1; min-width: 0; height: 20px; border-radius: 10px; accent-color: var(--accent); }
+  .slide label { display: flex; align-items: center; gap: 6px; }
+  .slide [type=number] { width: 72px; height: 32px; padding: 0 8px; border: 1px solid var(--press); border-radius: 9px; background: var(--page); color: var(--ink); font: inherit; font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; }
+  .slide [type=number]::-webkit-inner-spin-button { display: none; }
+  #enter { width: min(340px, calc(100vw - 24px)); padding: 22px; }
+  #enter h2 { font-size: 15px; font-weight: 600; }
+  #enter p { margin-top: 6px; font-size: 13px; color: var(--quiet); text-wrap: pretty; }
+  #enter p.warn { color: var(--warn); }
+  #enter img { display: block; width: 240px; height: 240px; margin: 18px auto 4px; border-radius: 12px; background: #fff; image-rendering: pixelated; }
+  #enter footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   .views label { display: grid; place-items: center; height: 32px; padding: 0 12px; border-radius: 16px; font-size: 13px; color: var(--quiet); }
   .views label:has(:checked) { background: var(--press); color: var(--ink); }
   .views label:has(:focus-visible) { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); }
@@ -405,17 +413,15 @@
   </div>
   <div class="settings" id="settings" hidden>
     <div>
-      <section><h2>Main account</h2><p id="main"></p><button class="pill" data-do="check">Check</button></section>
-      <section><h2>Second copy</h2><p id="second"></p><button class="pill" id="link" data-do="link" hidden>Connect</button></section>
+      <section><h2>Main account</h2><p id="main"></p><button class="pill" id="enterMain">Sign In…</button><button class="pill" data-do="check" id="check">Check</button></section>
+      <section><h2>Second copy</h2><p id="second"></p><button class="pill" id="enterSecond">Add…</button></section>
       <section><h2>Parts list</h2><p id="index"></p><button class="pill" data-do="copy">Save Now</button></section>
     </div>
-    <div>
+    <div id="telegram">
       <ul id="channels"></ul>
-      <section><h2>Part size</h2><p>A file is cut into parts of up to this size, one message each. A file itself can be of any size. Used from the next unlock.</p>
-        <label class="slide wide"><input type="range" id="part" min="64" max="2000" step="16" aria-label="Part size"><output id="partText"></output></label></section>
+      <section><h2>Part size</h2><p>A file is cut into parts of up to this size, one message each. A file itself can be of any size. <span id="partMost"></span></p>
+        <div class="slide wide"><input type="range" id="part" min="64" max="2000" aria-label="Part size"><label><input type="number" id="partText" min="64" max="2000" aria-label="Part size in MB">MB</label></div></section>
       <section><h2>New channel</h2><p>One more private channel in the main account. Files already uploaded stay where they are.</p><button class="pill" id="newChannel">Create…</button></section>
-      <section><h2>Accounts</h2><p>Signing in happens in Teldrive, the engine that talks to Telegram. Do not add files there: Teldrive would not encrypt them.</p><a class="pill" id="accounts" target="_blank" rel="noreferrer">Open</a></section>
-      <section><h2>Bots</h2><p id="bots"></p><a class="pill" id="botsLink" target="_blank" rel="noreferrer">Open</a></section>
     </div>
     <div>
       <section><h2>Categories</h2><p>Which ones open under Categories in the sidebar.</p>
@@ -470,6 +476,13 @@
   <label class="stay" id="giveStay"><input type="checkbox"><span>Keep working when I step away</span><p>While a link is on, this Mac does not sleep and the disk does not lock by itself. Closing the lid still locks it.</p></label>
   <footer><button class="pill" id="giveClose">Done</button></footer>
 </dialog>
+<dialog id="enter" aria-labelledby="enterTitle">
+  <h2 id="enterTitle"></h2>
+  <p id="enterText"></p>
+  <img id="enterCode" alt="QR code to scan with Telegram on your phone" hidden>
+  <p id="enterNote" class="warn" role="status"></p>
+  <footer><button class="pill" id="enterClose">Cancel</button><button class="pill main" id="enterPassword" hidden>Enter Password…</button></footer>
+</dialog>
 <dialog id="look" aria-labelledby="lookName">
   <header>
     <button class="pill round" id="lookBack" aria-label="Previous"><svg class="i"><use href="#i-back"/></svg></button>
@@ -512,14 +525,13 @@ const theme = value => {
 theme(localStorage.theme ?? '')
 $('covers').onchange = event => change('cover', event.target.value === 'off' ? { off: 1 } : {})
 let partTimer // set from the first move until the new size is saved, so that a refresh does not pull the slider back
-function drawPart() {
-  $('partText').textContent = `${$('part').value} MB`
-  $('part').setAttribute('aria-valuetext', $('partText').textContent)
+function drawPart(from = $('part')) {
+  for (const input of [$('part'), $('partText')]) if (input !== from) input.value = from.value
 }
-$('part').oninput = () => { clearTimeout(partTimer); partTimer = -1; drawPart() }
-$('part').onchange = () => {
+$('part').oninput = $('partText').oninput = event => { clearTimeout(partTimer); partTimer = -1; drawPart(event.target) }
+$('part').onchange = $('partText').onchange = event => {
   const mine = partTimer = setTimeout(async () => {
-    await api('POST', 'part', { size: $('part').value }).then(() => say(''), complain)
+    await api('POST', 'part', { size: Math.round(event.target.value) || state.part }).then(() => say(''), complain)
     if (partTimer === mine) partTimer = 0
     refresh(true)
   }, 300)
@@ -530,7 +542,7 @@ let place = 'files', folder = [], state = {}, all = null, allAt = 0, bin = [], s
 let sort = { by: 'name', down: false }, grids = JSON.parse(localStorage.grids ?? '{"photos":true}')
 let unfolded = Boolean(localStorage.categories), shownCategories = JSON.parse(localStorage.shownCategories ?? 'null') ?? CATEGORIES
 let nodes = new Map(), shownItems = [], looking = null, seenJob, failed = false, timer
-let picked = new Set(), anchor, clip = null, room = null, roomAt = 0, lines = null, zoom = 1, turned = 0
+let picked = new Set(), anchor, clip = null, room = null, roomAt = 0, zoom = 1, turned = 0
 const filters = { kind: '', days: '', over: '' }
 
 const el = (tag, props = {}, ...children) => {
@@ -891,16 +903,19 @@ function foldButton() {
   return el('li', { className: 'gap' }, button)
 }
 function drawChannels() {
-  $('bots').textContent = lines ? `${lines.bots ? count(lines.bots, 'bot') : 'None'} connected. A bot can carry the parts instead of your account. Add its token from @BotFather in Teldrive.` : ''
   $('covers').parentNode.hidden = !state.open || state.readOnly
   for (const radio of $('covers').querySelectorAll('input')) radio.checked = (radio.value === 'on') === hidden('')
-  if (!partTimer && state.part) { $('part').value = state.part; drawPart() }
-  const key = JSON.stringify(lines?.channels ?? [])
+  const { channels = [], limit = 2000 } = state
+  $('telegram').hidden = !state.accounts?.length
+  $('part').max = $('partText').max = limit
+  $('partMost').textContent = limit > 2000 ? `Up to ${limit} MB with your Telegram Premium.` : `Up to ${limit} MB, or 4000 MB with Telegram Premium.`
+  if (!partTimer && state.part) { $('part').value = Math.min(state.part, limit); drawPart() }
+  const key = JSON.stringify(channels)
   if ($('channels').dataset.key === key) return
   $('channels').dataset.key = key
-  $('channels').replaceChildren(...(lines?.channels ?? []).map(({ id, name, selected, health }) => el('li', {}, el('section', {},
+  $('channels').replaceChildren(...channels.map(({ id, name, selected, parts, bytes }) => el('li', {}, el('section', {},
     el('h2', { textContent: `Channel “${name}”` }),
-    el('p', { textContent: `${selected ? 'New files go here.' : 'Keeps the files it has.'}${health === 'degraded' || health === 'unavailable' ? ` Telegram reports it as ${health}.` : ''}` }),
+    el('p', { textContent: `${selected ? 'New files go here.' : 'Keeps the files it has.'} ${parts ? `${size(bytes)} in ${count(parts, 'part')}.` : 'Empty.'}` }),
     selected ? '' : el('button', { className: 'pill', textContent: 'Use for New Files', onclick: () => change('channels', { id }) })))))
 }
 function drawStorage() {
@@ -927,11 +942,11 @@ function drawStorage() {
   $('cached').textContent = room ? `${size(room.cache)} of recent files, kept encrypted so they open at once. The oldest go when they pass 40 GB. ${size(room.free)} free.` : ''
 }
 
-const WORKING = { open: 'Type the password in the macOS window.', close: 'Locking…', copy: 'Saving and checking the copies…', check: 'Downloading pieces of files to compare…', link: 'Locking the disk and connecting the account…' }
-const DONE = { open: () => '', close: text => text.replace(/^Locked\.\s*/, ''), link: () => 'Connected. Unlock the disk to use it.' }
+const WORKING = { open: 'Type the password in the macOS window.', close: 'Locking…', copy: 'Saving and checking the copies…', check: 'Downloading pieces of files to compare…' }
+const DONE = { open: () => '', close: text => text.replace(/^Locked\.\s*/, '') }
 
 function draw() {
-  const { open, job, server, readOnly, accounts = [] } = state, busy = Boolean(job?.running), [main, second] = accounts
+  const { open, vault, job, readOnly, accounts = [] } = state, busy = Boolean(job?.running), [main, second] = accounts
   const held = account => open ? `, ${size(account.bytes)}` : '' // a locked disk does not tell how much is inside
   document.body.classList.toggle('is-locked', !open)
   const settings = place === 'settings', page = PAGES.includes(place)
@@ -941,8 +956,11 @@ function draw() {
   $('bar').hidden = !open && !settings
   $('scroll').hidden = $('search').hidden = $('views').hidden = !open || page
   for (const id of ['mounted', 'places', 'foot']) $(id).hidden = !open
-  $('held').textContent = server === false ? 'The storage does not answer. Start Docker, this page will notice.' : 'Locked'
-  $('unlock').disabled = busy || server === false
+  const enter = vault && !open && !main && !busy // the vault is open, but nobody has signed in to Telegram yet
+  $('held').textContent = enter ? 'Sign in to Telegram, then your disk appears here.' : 'Locked'
+  $('unlock').textContent = enter ? 'Sign In…' : 'Unlock…'
+  $('unlock').onclick = () => enter ? signIn('a') : act('open')
+  $('unlock').disabled = busy
   $('lock').disabled = busy || sending.length > 0 // locking now would cut the file
   const waiting = Object.keys(state.queue ?? {}).length + sending.length
   $('activity').textContent = waiting ? `Uploading ${count(waiting, 'file')}` : readOnly ? 'Second copy, read-only' : 'Locks itself after 10 idle minutes'
@@ -951,8 +969,7 @@ function draw() {
   $('sort').hidden = !open || page || !grids[place]
   $('filters').hidden = !open || place !== 'search'
   $('empty').hidden = place !== 'trash' || !bin.length || readOnly
-  const saved = state.index && new Date(state.index.replace(/(\d+-\d+-\d+)-(\d\d)(\d\d)(\d\d)/, '$1T$2:$3:$4'))
-  const behind = Boolean(main && state.changed > (saved || 0) / 1000)
+  const { saved, behind } = state
   $('places').replaceChildren(...Object.entries(PLACES).flatMap(([id, name]) => {
     const head = id === 'photos' ? [foldButton()] : []
     if (CATEGORIES.includes(id) && id !== place && (!unfolded || !shownCategories.includes(id))) return head
@@ -970,18 +987,21 @@ function draw() {
     return button
   }))
 
-  $('main').textContent = main ? main.title + held(main) : 'No connection to the storage.'
-  $('second').classList.toggle('warn', Boolean(main && !second))
-  $('second').textContent = second ? `${second.title}${held(second)}. Updated together with the parts list.` : !main ? ''
-    : state.signedIn > 1 ? 'The second account has signed in. Connect it to start the copy.'
-    : 'None yet. If Telegram closes your account, the files are gone. Sign in with a second account under Accounts.'
-  $('link').hidden = Boolean(second) || !(state.signedIn > 1)
-  $('index').classList.toggle('warn', behind)
-  $('index').textContent = !main ? '' : `${saved ? `Saved ${date(saved / 1000).replace(/^[TY]/, first => first.toLowerCase())}.` : 'Not saved yet.'}${saved && behind ? ' Newer files are not in it.' : ''} Without it the files cannot be put together if this Mac is lost.`
-  $('accounts').href = state.teldrive ?? ''
-  $('botsLink').href = `${state.teldrive ?? ''}/settings/bots`
+  const ended = account => account?.online && !account.signedIn, locked = !vault && 'Unlock the disk to see it.'
+  const about = account => ended(account) ? 'Telegram ended this sign-in. Sign in again, the files are still there.'
+    : `${account.title || 'Connecting'}${held(account)}${account.premium ? ', Telegram Premium' : ''}.${account.online ? '' : ' No connection to Telegram now.'}`
+  $('main').textContent = locked || (main ? about(main) : 'Nobody has signed in yet.')
+  $('main').classList.toggle('warn', Boolean(ended(main)))
+  $('enterMain').hidden = !vault || Boolean(main) && !ended(main)
+  $('check').hidden = !main || Boolean(ended(main))
+  $('second').textContent = second ? `${about(second)} Updated together with the parts list.` : locked || (main ? 'None yet. If Telegram closes your account, the files are gone. Add a second account to keep a copy there.' : '')
+  $('second').classList.toggle('warn', Boolean(main && !second || ended(second)))
+  $('enterSecond').hidden = !main || Boolean(second) && !ended(second)
+  $('enterSecond').textContent = second ? 'Sign In…' : 'Add…'
+  $('index').classList.toggle('warn', Boolean(behind))
+  $('index').textContent = !main ? '' : `${saved ? `Saved ${date(saved).replace(/^[TY]/, first => first.toLowerCase())}.` : 'Not saved yet.'}${behind ? ' Newer files are not in it.' : ''} It saves itself in the channel, encrypted. With it and your paper key the files open on any Mac.`
   if (settings) drawChannels()
-  for (const button of document.querySelectorAll('[data-do]')) button.disabled = busy || server === false || sending.length > 0
+  for (const button of document.querySelectorAll('[data-do]')) button.disabled = busy || sending.length > 0
   if (busy) say(WORKING[job.name])
   else if (job && seenJob !== undefined && seenJob !== job.id) say(job.ok ? (DONE[job.name] ?? String)(job.text) : capital(job.text || 'that did not work, try again.'), !job.ok)
   if (!busy) seenJob = job?.id ?? null
@@ -1002,7 +1022,6 @@ async function refresh(force = false) {
     if (next.open && (force || !all || Date.now() - allAt > 30000)) [all, allAt] = [await api('GET', 'all'), Date.now()]
     if (next.open && place === 'trash') bin = await api('GET', 'trash')
     if (next.open && place === 'storage' && (force || !room || Date.now() - roomAt > 30000)) [room, roomAt] = [await api('GET', 'storage'), Date.now()]
-    if (place === 'settings' && (force || !lines)) lines = await api('GET', 'channels').catch(() => null)
     state = next
     if (failed) { failed = false; say('') }
     if (!state.open) [folder, place] = [[], before ? 'files' : place]
@@ -1027,7 +1046,6 @@ function show(id) {
   picked.clear()
   sort = ['recents', 'trash', 'shared'].includes(id) ? { by: 'time', down: true } : { by: 'name', down: false }
   if (id !== 'search') { $('query').value = ''; for (const field of $('filters').children) { field.value = filters[field.dataset.filter] = ''; field.className = '' } }
-  if (id === 'settings') lines = null
   if (id !== 'files' && id !== 'trash') draw()
   $('scroll').scrollTop = 0
   return refresh()
@@ -1035,6 +1053,46 @@ function show(id) {
 function go(path) { seen.clear(); if (place !== 'files') sort = { by: 'name', down: false }; place = 'files'; folder = path; picked.clear(); $('query').value = ''; $('scroll').scrollTop = 0; return refresh() }
 const act = action => api('POST', 'do', { action }).catch(complain).then(() => refresh())
 const change = (route, query = {}) => api('POST', route, query).then(() => say(''), complain).then(() => refresh(true))
+
+/* Signing in to Telegram. The password of two-step verification is typed in a macOS window, never here. */
+let entering
+async function signIn(account) {
+  const mine = entering = {}
+  $('enterTitle').textContent = account === 'a' ? 'Sign in to Telegram' : 'Add a second account'
+  const wait = 'Asking Telegram for a code…'
+  $('enterText').textContent = wait
+  $('enterNote').textContent = ''
+  $('enterCode').hidden = $('enterPassword').hidden = true
+  $('enterPassword').onclick = () => { $('enterPassword').disabled = true; api('POST', 'password', { account }).catch(error => { $('enterNote').textContent = error.message }).finally(() => { $('enterPassword').disabled = false }) }
+  if (!$('enter').open) $('enter').showModal()
+  while (entering === mine) {
+    const slow = setTimeout(() => {
+      if (entering === mine && $('enterText').textContent !== wait) { $('enterText').textContent = 'Signed in. Getting the list of your files from Telegram and checking them, this can take a few minutes…'; $('enterCode').hidden = $('enterPassword').hidden = true; $('enterNote').textContent = '' }
+    }, 2500)
+    try {
+      const { signedIn, password, hint, trouble, qr } = await api('POST', 'signin', { account })
+      if (entering !== mine) return
+      if (signedIn) { $('enter').close(); say('Signed in.'); return refresh(true) }
+      $('enterText').textContent = password ? `This account has a password.${hint ? ` Its hint: ${hint}.` : ''} It is typed in a macOS window, this page does not see it.`
+        : qr ? 'On your phone open Telegram, then Settings, Devices, Link Desktop Device. Point it at this code.' : wait
+      $('enterNote').textContent = trouble ?? ''
+      $('enterCode').hidden = !qr
+      if (qr) $('enterCode').src = `data:image/png;base64,${qr}`
+      $('enterPassword').hidden = !password
+    } catch (error) {
+      if (entering !== mine) return
+      $('enterNote').textContent = capital(error.message)
+      $('enterCode').hidden = $('enterPassword').hidden = true
+      $('enterText').textContent = 'That did not work.'
+      return
+    } finally { clearTimeout(slow) }
+    await new Promise(done => setTimeout(done, 1500))
+  }
+}
+$('enter').onclose = () => { entering = null }
+$('enterClose').onclick = () => $('enter').close()
+$('enterMain').onclick = () => signIn('a')
+$('enterSecond').onclick = () => signIn('b')
 
 /* Menu, questions, preview */
 function menu(item, button, event) {
@@ -1228,7 +1286,6 @@ async function add(files) {
   }
 }
 
-$('unlock').onclick = () => act('open')
 $('lock').onclick = () => act('close')
 for (const button of document.querySelectorAll('[data-do]')) button.onclick = () => act(button.dataset.do)
 $('back').onclick = () => go(folder.slice(0, -1)) // from Settings: to the locked screen
