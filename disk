@@ -20,8 +20,8 @@ STATE = Path(os.environ.get("TGC_STATE", ROOT / "state"))
 MOUNT = Path(os.environ.get("TGC_MOUNT", Path.home() / "TelegramDisk"))
 IDLE_SECONDS = int(os.environ.get("TGC_IDLE", 600))
 TEST = "TGC_TEST" in os.environ
-PART, WRITE_BACK = ("64Mi", "3s") if TEST else ("1Gi", "30s")
-PARTS = ("512Mi", "1Gi", "2000Mi")  # Telegram takes no more than 2000 MiB in one file (4000 with Premium, which Teldrive cannot use)
+PART, WRITE_BACK = (64, "3s") if TEST else (1024, "30s")
+PARTS = range(64, 2001, 16)  # MiB. Teldrive hashes in blocks of 16 and takes no more than 2000, with Telegram Premium too
 RCLONE = str(ROOT / "bin" / "rclone")
 CONF, ENV, SOCK = STATE / "rclone.conf", STATE / "env", STATE / "rc.sock"
 IMAGE, VAULT = STATE / "vault.sparsebundle", STATE / "vault"
@@ -181,8 +181,9 @@ def accounts():
 
 
 def part_size():
-    found = CONF.exists() and re.search(r"^chunk_size = (\w+)$", CONF.read_text(), re.M)
-    return found.group(1) if found else PART
+    """In MiB."""
+    found = CONF.exists() and re.search(r"^chunk_size = (\d+)([MG])i$", CONF.read_text(), re.M)
+    return int(found.group(1)) * (1024 if found.group(2) == "G" else 1) if found else PART
 
 
 def link():
@@ -199,7 +200,7 @@ def link():
         sql(f"""BEGIN; DELETE FROM teldrive.api_keys WHERE user_id = {int(user_id)} AND name = 'tg-cloud';
             INSERT INTO teldrive.api_keys (user_id, name, key_prefix, secret_hash)
             VALUES ({int(user_id)}, 'tg-cloud', '{key[:16]}', '\\x{hashlib.sha256(key.encode()).hexdigest()}'); COMMIT;""")
-        conf += (f"[{name}]\ntype = teldrive\napi_host = {api_url()}\napi_key = {key}\nchunk_size = {part}\n\n"
+        conf += (f"[{name}]\ntype = teldrive\napi_host = {api_url()}\napi_key = {key}\nchunk_size = {part}Mi\n\n"
                  f"[index-{name}]\ntype = crypt\nremote = {name}:index\npassword = {index_key}\n"
                  "filename_encryption = off\ndirectory_name_encryption = false\n\n")
     CONF.write_text(conf)
@@ -664,7 +665,8 @@ class Panel:
                     sizes = [json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout) for name in accounts()]
                     index = rclone("lsf", "index-a:", check=False, capture_output=True, text=True).stdout.split()
                     changed = sql("SELECT floor(extract(epoch FROM max(f.updated_at))) FROM teldrive.files f LEFT JOIN teldrive.files p ON p.id = f.parent_id"
-                                  " WHERE f.kind = 'file' AND f.status = 'active' AND p.name IS DISTINCT FROM 'index';")
+                                  " WHERE f.kind = 'file' AND f.status = 'active' AND p.name IS DISTINCT FROM 'index'"
+                                  " AND f.user_id = (SELECT user_id FROM teldrive.users ORDER BY created_at, user_id LIMIT 1);")
                     self.slow = {"server": True, "signedIn": len(titles), "index": max(index)[6:23] if index else None, "changed": int(changed or 0),
                                  "accounts": [{"title": t, "bytes": s["bytes"]} for t, s in zip(titles, sizes)]}
                 except (subprocess.CalledProcessError, ValueError):
@@ -673,7 +675,7 @@ class Panel:
             return self.slow
 
     def state(self, folder):
-        state = dict(self.copies(), open=os.path.ismount(MOUNT), job=self.job, teldrive=api_url(), mount=str(MOUNT))
+        state = dict(self.copies(), open=os.path.ismount(MOUNT), job=self.job, part=part_size(), teldrive=api_url(), mount=str(MOUNT))
         if state["open"]:
             state["readOnly"] = bool(os.statvfs(MOUNT).f_flag & os.ST_RDONLY)
             state["items"] = listing(folder)
@@ -756,9 +758,9 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.answer(202 if self.panel.do(query["action"]) else 409, {})
         if route == ("GET", "/api/channels"):
             return self.answer(200, {"channels": json.loads(teldrive("a", "GET", "/channels"))["items"],
-                                     "bots": int(sql("SELECT count(*) FROM teldrive.bots;")), "part": part_size()})
-        if route == ("POST", "/api/part") and query.get("size") in PARTS:  # the disk reads this when it is unlocked
-            CONF.write_text(re.sub(r"^chunk_size = .+$", f"chunk_size = {query['size']}", CONF.read_text(), flags=re.M))
+                                     "bots": int(sql("SELECT count(*) FROM teldrive.bots;"))})
+        if route == ("POST", "/api/part") and int(query.get("size", 0)) in PARTS:  # the disk reads this when it is unlocked
+            CONF.write_text(re.sub(r"^chunk_size = .+$", f"chunk_size = {int(query['size'])}Mi", CONF.read_text(), flags=re.M))
             return self.answer(200, {})
         if route == ("POST", "/api/channels"):  # with an id: new files go there from now on; without: makes a private channel
             teldrive("a", "POST", f"/channels/{int(query['id'])}/select" if "id" in query else "/channels", {"name": query.get("name", "")})

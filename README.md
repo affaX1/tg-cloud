@@ -70,7 +70,7 @@ This opens the disk's page. It works only on this Mac and only through the link 
 - **Trash.** What you delete on the page waits there until you empty it. What you delete in Finder does not go there.
 - **Settings.** Accounts, copies, channels, part size, appearance. A dot next to Settings means there are new files since the last Save Now.
 
-The part size is 512 MB, 1 GB or 2 GB. Files themselves can be of any size, they are cut into parts. Telegram takes no more than 2 GB in one message; Premium accounts have 4 GB, but Teldrive cannot use it.
+The part size is a slider from 64 to 2000 MB in steps of 16 MB, because Teldrive checks files in blocks of 16. Files themselves can be of any size, they are cut into parts. Telegram Premium allows messages of 4 GB, but Teldrive and rclone stop at 2000 MB, so Premium does not change this limit.
 
 The same with commands:
 

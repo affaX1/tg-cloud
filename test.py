@@ -190,11 +190,12 @@ def check_page():
     # Channels and the part size.
     assert json.loads(page("GET", "/api/storage")[1])["parts"] > 0
     lines = json.loads(page("GET", "/api/channels")[1])
-    assert [line["selected"] for line in lines["channels"]] == [True] and lines["part"] == "64Mi", lines
-    assert page("POST", "/api/part?size=4000Mi")[0] == 400 and page("POST", "/api/part?size=1Gi")[0] == 200
-    conf = (STATE / "rclone.conf").read_text()
-    assert "chunk_size = 1Gi" in conf and "chunk_size = 64Mi" not in conf
-    (STATE / "rclone.conf").write_text(conf.replace("chunk_size = 1Gi", "chunk_size = 64Mi"))
+    assert [line["selected"] for line in lines["channels"]] == [True], lines
+    for size in ("4000", "2016", "500", "48", "x"):           # over the limit, not a multiple of 16, under it, not a number
+        assert page("POST", f"/api/part?size={size}")[0] in (400, 500), size
+    assert "chunk_size = 64Mi" in (STATE / "rclone.conf").read_text()
+    assert page("POST", "/api/part?size=496")[0] == 200 and json.loads(page("GET", "/api/state")[1])["part"] == 496
+    assert page("POST", "/api/part?size=64")[0] == 200 and "chunk_size = 64Mi" in (STATE / "rclone.conf").read_text()
     stop_page()
 
 
