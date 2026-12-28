@@ -238,6 +238,28 @@
   #where li .i { color: var(--accent); }
   #where li p { padding: 8px; color: var(--quiet); }
   #where footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  #give { width: min(480px, calc(100vw - 24px)); max-height: 90dvh; padding: 22px; overflow-y: auto; }
+  #give h2 { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+  #give h3 { font-size: 14px; font-weight: 500; }
+  #give p { color: var(--quiet); font-size: 13px; }
+  #give section { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 14px; margin-top: 18px; }
+  #give form section { display: block; }
+  #give section > .pill { grid-column: 2; grid-row: 1 / 3; }
+  #give .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  #give .fields label { display: grid; gap: 4px; font-size: 12px; color: var(--quiet); min-width: 0; }
+  #give :is(.fields input, .fields select) { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--press); border-radius: 9px; background: var(--page); color: var(--ink); font: inherit; font-size: 14px; }
+  #give .make { margin-top: 12px; width: 100%; }
+  #give ul { list-style: none; margin-top: 14px; border-top: 1px solid var(--line); }
+  #give ul:empty { display: none; }
+  #give li { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  #give li div { flex: 1; min-width: 0; }
+  #give li b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #give .way { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--band); }
+  #give .way p { flex: 1; color: var(--ink); }
+  #give .stay { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin-top: 14px; }
+  #give .stay input { accent-color: var(--accent); width: 16px; height: 16px; margin: 2px 0 0; }
+  #give .stay p { grid-column: 2; }
+  #give footer { display: flex; justify-content: flex-end; margin-top: 18px; }
   #look { width: min(1080px, 92vw); height: min(820px, 90dvh); }
   #look[open] { display: flex; flex-direction: column; }
   #look header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; }
@@ -430,6 +452,24 @@
   <ul id="whereList"></ul>
   <footer><button class="pill" value="">Cancel</button><button class="pill main" id="whereOk" value="ok"></button></footer>
 </form></dialog>
+<dialog id="give" aria-labelledby="giveTitle">
+  <h2 id="giveTitle"></h2>
+  <section><h3>Send a copy</h3><p>AirDrop, Messages, Telegram and others. The copy is not encrypted.</p><button class="pill" id="giveSend">Send…</button></section>
+  <form id="giveForm">
+    <section><h3>Create a link</h3><p>Opens in any browser. Make one for each person, then you can turn off just that one.</p></section>
+    <div class="fields">
+      <label>For<input name="who" maxlength="80" placeholder="Name, optional" autocomplete="off"></label>
+      <label>Password<input name="password" minlength="8" maxlength="200" placeholder="Optional, 8 or more" autocomplete="off" spellcheck="false"></label>
+      <label>Permission<select name="add"><option value="">Can view</option><option value="1">Can add files</option></select></label>
+      <label>Works for<select name="hours"><option value="1">1 hour</option><option value="24">1 day</option><option value="168" selected>7 days</option><option value="720">30 days</option><option value="0">Until I turn it off</option></select></label>
+    </div>
+    <button class="pill main make">Create Link</button>
+  </form>
+  <ul id="giveLinks"></ul>
+  <div class="way" id="giveWay" hidden><p></p><a class="pill" target="_blank" rel="noreferrer"></a></div>
+  <label class="stay" id="giveStay"><input type="checkbox"><span>Keep working when I step away</span><p>While a link is on, this Mac does not sleep and the disk does not lock by itself. Closing the lid still locks it.</p></label>
+  <footer><button class="pill" id="giveClose">Done</button></footer>
+</dialog>
 <dialog id="look" aria-labelledby="lookName">
   <header>
     <button class="pill round" id="lookBack" aria-label="Previous"><svg class="i"><use href="#i-back"/></svg></button>
@@ -523,7 +563,7 @@ const pathOf = item => item.within ? `${item.within}/${item.name}` : item.name
 const fileUrl = (route, path, more = {}) => `/api/${route}?${new URLSearchParams({ path, key: state.key, ...more })}`
 const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
 
-const idOf = item => String(item.to ? item.time : item.id ?? pathOf(item)) // the same file can be sent twice
+const idOf = item => String(item.link ?? (item.to ? item.time : item.id ?? pathOf(item))) // the same file can be sent twice
 /* Hidden photos and videos stay blurred until a click, and only until you leave the folder. */
 let seen = new Set()
 function hidden(path) { // the nearest folder decides, '' is the whole disk
@@ -595,7 +635,7 @@ function progress(item) {
 function draw1(item, grid) {
   const [mood, words, done] = progress(item), path = pathOf(item), sign = item.folder ? 'files' : kind(item.name)
   const name = el('b', { textContent: item.name, title: item.name })
-  const note = place === 'shared' ? item.to : !['files', 'trash'].includes(place) && item.within
+  const note = place === 'shared' ? item.to ?? `Link${item.who ? ` for ${item.who}` : ''}, ${terms(item)}` : !['files', 'trash'].includes(place) && item.within
   const where = note ? el('small', { textContent: note }) : ''
   const open = el('button', { className: 'open' })
   if (grid) {
@@ -691,16 +731,60 @@ async function sendTo(items, cut) {
   await enter(at).then(() => $('where').showModal(), complain)
 }
 
-async function shareWith(items, at) {
+let giving = null // the item in the Share window
+const linksOf = item => (state.shared ?? []).filter(entry => entry.link && !entry.gone && pathOf(entry) === pathOf(item))
+const terms = link => [link.add ? 'can add files' : 'can view', link.until ? `until ${date(link.until)}` : 'until you turn it off', link.locked && 'has a password'].filter(Boolean).join(', ')
+const copyLink = link => navigator.clipboard.writeText(`${state.tunnel.address}/s/${link}`).then(() => say('Link copied.'), () => say('The browser did not allow copying.', true))
+function shareWith(items, at) {
+  if (items.length > 1 || state.readOnly) return sendCopy(items, at)
+  giving = items[0]
+  $('giveTitle').textContent = `Share “${giving.name}”`
+  $('giveForm').reset()
+  $('giveForm').add.disabled = !giving.folder
+  drawGive()
+  $('give').showModal()
+}
+async function sendCopy(items, at) {
   const paths = items.map(pathOf), ways = await api('POST', 'share', {}, paths).catch(complain)
   if (!ways) return
   openMenu(ways.map(way => [way, async () => {
+    $('give').close()
     say(`Continue in the ${way} window.`)
     const sent = await api('POST', 'share', { way }, paths).catch(complain)
     if (sent != null) say(sent ? `Sent with ${way}.` : '')
     refresh()
   }]), at)
 }
+let giveKey
+function drawGive() {
+  const links = linksOf(giving), { app, address, allow, text, stay } = state.tunnel, any = state.shared.some(entry => entry.link)
+  const key = JSON.stringify([links, state.tunnel])
+  if (key === giveKey && $('give').open) return
+  giveKey = key
+  $('giveLinks').replaceChildren(...links.map(link => el('li', {},
+    el('div', {}, el('b', { textContent: link.who || 'Anyone with the link' }), el('p', { textContent: capital(terms(link)) })),
+    el('button', { className: 'pill small', textContent: 'Copy', disabled: !address, onclick: () => copyLink(link.link) }),
+    el('button', { className: 'pill small', textContent: 'Turn Off', onclick: () => change('unlink', { link: link.link }) }))))
+  const [words, name, href] = !app ? ['Links reach this Mac through Tailscale, a free app. Install it and sign in, then come back.', 'Get Tailscale', 'https://tailscale.com/download']
+    : allow ? ['One step is left: allow Funnel in Tailscale. Links work right after that.', 'Allow…', allow]
+    : any && !address ? [text || 'Connecting…'] : []
+  $('giveWay').hidden = !words
+  $('giveWay').firstChild.textContent = words ?? ''
+  Object.assign($('giveWay').lastChild, { hidden: !href, href: href ?? '', textContent: name ?? '' })
+  $('giveStay').firstChild.checked = stay
+}
+$('giveForm').onsubmit = async event => {
+  event.preventDefault()
+  const { who, password, add, hours } = $('giveForm')
+  const made = await api('POST', 'link', { path: pathOf(giving) }, { who: who.value.trim(), password: password.value, add: Boolean(add.value), hours: Number(hours.value) }).catch(complain)
+  if (!made) return
+  $('giveForm').reset()
+  if (state.tunnel.address) copyLink(made.link)
+  refresh(true)
+}
+$('giveSend').onclick = () => sendCopy([giving], $('giveSend').getBoundingClientRect())
+$('giveStay').firstChild.onchange = event => change('stay', event.target.checked ? {} : { off: 1 })
+$('giveClose').onclick = () => $('give').close()
 function download(items) {
   // The browser drops downloads that start at the same moment.
   items.forEach((item, i) => setTimeout(() => el('a', { href: fileUrl('file', pathOf(item), { download: 1 }), download: item.name }).click(), i * 400))
@@ -711,7 +795,8 @@ function actions(items) {
   const one = items.length === 1, edit = !state.readOnly
   if (place === 'trash') return edit ? [['put-back', 'Put Back', () => each(items, 'Putting back', item => api('POST', 'restore', { id: item.id }))]] : []
   if (place === 'shared') return [one && !items[0].gone && ['files', 'Show in Folder', () => reveal(items[0])],
-    edit && ['trash', 'Remove from This List', () => each(items, 'Removing', item => api('POST', 'forget', { time: item.time }))]].filter(Boolean)
+    one && items[0].link && state.tunnel.address && ['copy', 'Copy Link', () => copyLink(items[0].link)],
+    edit && ['trash', items.every(item => item.link) ? `Turn Off Link${one ? '' : 's'}` : 'Remove from This List', () => each(items, 'Removing', item => item.link ? api('POST', 'unlink', { link: item.link }) : api('POST', 'forget', { time: item.time }))]].filter(Boolean)
   const marks = new Set((state.bookmarks ?? []).map(pathOf)), marked = items.every(item => marks.has(pathOf(item)))
   const veiled = items.every(item => hidden(pathOf(item)))
   return [
@@ -789,15 +874,16 @@ function drawItems() {
   }
   const loading = !['files', 'trash', 'bookmarks', 'shared'].includes(place) && !all, bytes = items.reduce((sum, item) => sum + (item.folder ? 0 : item.size ?? 0), 0)
   $('title').textContent = place === 'search' ? 'Search' : place === 'files' ? folder.at(-1) ?? PLACES.files : PLACES[place]
-  $('count').textContent = loading ? 'Loading…' : [count(items.length, 'item'), place === 'shared' ? items.length && 'copies you sent are not encrypted' : bytes && size(bytes), items.length > SHOWN && `first ${SHOWN} shown`].filter(Boolean).join(', ')
+  $('count').textContent = loading ? 'Loading…' : [count(items.length, 'item'), place === 'shared' ? items.some(item => item.to) && 'copies you sent are not encrypted' : bytes && size(bytes), items.length > SHOWN && `first ${SHOWN} shown`].filter(Boolean).join(', ')
   $('cols').hidden = !items.length
   $('none').hidden = loading || Boolean(items.length)
   if (!$('none').hidden) {
-    const text = place === 'trash' ? 'The Trash is empty.' : place === 'bookmarks' ? 'Select a file or folder and choose Bookmark.' : place === 'shared' ? 'What you send with Share appears here.' : place === 'uploads' ? 'Everything is in Telegram.' : place === 'search' ? 'Nothing with this name.' : place === 'files' || place === 'recents'
+    const text = place === 'trash' ? 'The Trash is empty.' : place === 'bookmarks' ? 'Select a file or folder and choose Bookmark.' : place === 'shared' ? 'What you send with Share, and the links you create, appear here.' : place === 'uploads' ? 'Everything is in Telegram.' : place === 'search' ? 'Nothing with this name.' : place === 'files' || place === 'recents'
       ? 'Drop files or folders here, or choose Add.' : `No ${PLACES[place].toLowerCase()} yet.`
     if ($('none').textContent !== text) $('none').replaceChildren(icon(place === 'search' ? 'search' : place), text)
   }
   drawTools()
+  if ($('give').open) state.tunnel ? drawGive() : $('give').close()
 }
 function foldButton() {
   const button = el('button', { className: 'fold', onclick: () => { unfolded = !unfolded; localStorage.categories = unfolded ? 'open' : ''; draw(); $('places').querySelector('.fold').focus() } }, 'Categories', icon('next'))
@@ -931,7 +1017,7 @@ async function refresh(force = false) {
     failed = true
     say(error.status ? error.message : 'This page lost the disk. Run ./disk web again.', true)
   }
-  const active = state.job?.running || sending.length || Object.keys(state.queue ?? {}).length
+  const active = state.job?.running || sending.length || Object.keys(state.queue ?? {}).length || $('give').open
   timer = setTimeout(refresh, document.hidden ? 15000 : active ? 1000 : 4000)
 }
 function show(id) {

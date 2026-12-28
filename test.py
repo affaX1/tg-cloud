@@ -3,13 +3,14 @@
 
 Uses its own state folder, port, mount point and Docker project, and removes them at the end.
 """
-import hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import hashlib, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 WORK = Path(tempfile.mkdtemp(prefix="tgc-"))
 STATE, MOUNT = WORK / "s", WORK / "m"
-ENV = dict(os.environ, TGC_TEST="1", TGC_STATE=str(STATE), TGC_MOUNT=str(MOUNT), TGC_PORT="8792", TGC_IDLE="99999", TGC_WEB_PORT="8793")
+ENV = dict(os.environ, TGC_TEST="1", TGC_STATE=str(STATE), TGC_MOUNT=str(MOUNT), TGC_PORT="8792", TGC_IDLE="99999", TGC_WEB_PORT="8793",
+           TGC_TAILSCALE=str(WORK / "tailscale"))
 SQL_STORED = """SELECT count(*) FROM teldrive.upload_parts p JOIN teldrive.upload_sessions s ON s.id = p.upload_id
                 WHERE s.state = 'open' AND p.state = 'stored' AND s.user_id = 101;"""
 PASSWORD = "correct horse battery"
@@ -115,6 +116,141 @@ def list_is_behind():
     return state["changed"] > time.mktime(time.strptime(state["index"], "%Y-%m-%d-%H%M%S"))
 
 
+def guest(method, path, body=None, cookie=""):
+    """Someone on the internet who has a link: another port, and no key."""
+    request = urllib.request.Request("http://127.0.0.1:8798" + urllib.parse.quote(path, safe="/?=&%"), body, {"Cookie": cookie}, method=method)
+    try:
+        with urllib.request.urlopen(request) as answer:
+            return answer.status, answer.read(), answer.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers
+
+
+def tunnels():
+    return subprocess.run(["pgrep", "-f", str(WORK / "tailscale")], capture_output=True, text=True).stdout.split()
+
+
+def wait_tunnel(on):
+    for _ in range(100):
+        if bool(tunnels()) == on:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"the way in from the internet should be {'on' if on else 'off'}")
+
+
+def check_links():
+    """Links for other people. The page server is running, the folder is Trip/Day 2 with a.txt."""
+    (WORK / "tailscale").write_text("#!/bin/sh\necho 'Available on the internet:'; echo https://mac.example.ts.net/; sleep 999\n")
+    (WORK / "tailscale").chmod(0o700)
+    assert not tunnels()
+
+    def link(path, **wish):
+        code, answer = page("POST", f"/api/link?path={path}", body=json.dumps(wish).encode())
+        assert code == 200, answer
+        return json.loads(answer)["link"]
+    assert page("POST", "/api/link?path=", body=b"{}")[0] == 400                          # never the whole disk
+    assert page("POST", "/api/link?path=../s", body=b"{}")[0] == 400
+    (MOUNT / "Trip/Day 2/sub").mkdir()
+    (MOUNT / "Trip/Day 2/sub/b.txt").write_bytes(b"b")
+    view = link("Trip/Day 2", who="Anna", hours=1)
+    wait_tunnel(True)
+
+    # A viewer reads the files of this link, and nothing around them.
+    assert guest("GET", f"/s/{view}")[0] == 200
+    names = {item["name"] for item in json.loads(guest("GET", f"/s/{view}/list")[1])["items"]}
+    assert names == {"a.txt", "sub"}, names
+    assert guest("GET", f"/s/{view}/file?path=a.txt")[1] == b"a" and guest("GET", f"/s/{view}/file?path=sub/b.txt")[1] == b"b"
+    assert guest("GET", f"/s/{view}/file?path=a.txt")[2]["Content-Security-Policy"] == "default-src 'none'; sandbox"
+    for path in ("..", "../a.txt", "../../evil.html", "/etc/hosts", "../../.telegram-disk.json", "../../.trash", str(MOUNT / "evil.html"), "none.txt"):
+        for route in ("file", "list", "picture", "pages"):
+            assert guest("GET", f"/s/{view}/{route}?path={path}")[0] == 404, (route, path)
+    assert guest("PUT", f"/s/{view}/file?path=c.txt", b"c")[0] == 404 and not (MOUNT / "Trip/Day 2/c.txt").exists()
+    for path in ("/", "/api/state", "/api/file?path=evil.html", f"/s/{'x' * 32}/list", f"/s/{view[:-1]}/list", f"/s/{view}/../../api/state"):
+        assert guest("GET", path)[0] == 404, path
+    assert page("GET", f"/s/{view}/list")[0] == 400                                       # and the disk's page knows no links
+
+    # With the right to add: new files only, inside the folder only.
+    both = link("Trip/Day 2", add=True)
+    assert guest("PUT", f"/s/{both}/file?path=c.txt", b"c")[0] == 201 and (MOUNT / "Trip/Day 2/c.txt").read_bytes() == b"c"
+    assert guest("PUT", f"/s/{both}/file?path=a.txt", b"other")[0] == 409 and (MOUNT / "Trip/Day 2/a.txt").read_bytes() == b"a"
+    marks = subprocess.run(["xattr", "-p", "com.apple.quarantine", str(MOUNT / "Trip/Day 2/c.txt")], capture_output=True, text=True).stdout
+    assert marks.startswith("0081;"), marks                                               # macOS asks before it opens a stranger's program
+    for path in ("../up.txt", "", "._c.txt", ".trash/x.txt", ".DS_STORE", "new folder/x.txt"):
+        assert guest("PUT", f"/s/{both}/file?path={path}", b"x")[0] in (400, 404, 500), path
+    assert not (MOUNT / "Trip/Day 2/new folder").exists()
+    assert not (MOUNT / "Trip/up.txt").exists()
+    assert json.loads(guest("GET", f"/s/{link('Trip/a.txt', add=True)}/list")[1])["add"] is False       # a file takes no files
+
+    # Turning a link off ends what is still running through it, and leaves no half of a file.
+    brief = link("Trip/Day 2", add=True)
+    line = socket.create_connection(("127.0.0.1", 8798), timeout=20)
+    line.sendall(f"PUT /s/{brief}/file?path=half.bin HTTP/1.0\r\nContent-Length: 90000000\r\n\r\n".encode() + bytes(2**20))
+    time.sleep(1.5)
+    assert (MOUNT / "Trip/Day 2/half.bin").exists() and page("POST", f"/api/unlink?link={brief}")[0] == 200
+    try:
+        for _ in range(60):
+            line.sendall(bytes(2**20))
+            time.sleep(0.05)
+        raise AssertionError("the upload goes on through a link that is off")
+    except OSError:
+        pass
+    time.sleep(0.5)
+    assert not (MOUNT / "Trip/Day 2/half.bin").exists()
+
+    # The same new name twice at the same moment: one of them wins, the other is told.
+    answers = []
+    threads = [threading.Thread(target=lambda n=n: answers.append(guest("PUT", f"/s/{both}/file?path=race.txt", b"%d" % n * 9)[0])) for n in range(4)]
+    [thread.start() for thread in threads], [thread.join() for thread in threads]
+    assert sorted(answers) == [201, 409, 409, 409], answers
+
+    # A password: asked for everything, a ticket is good for its own link, five wrong tries close the door.
+    assert page("POST", "/api/link?path=Trip/Day 2", body=json.dumps({"password": "1234567"}).encode())[0] == 500
+    closed, other = link("Trip/Day 2", password="пароль 1"), link("Trip/Day 2", password="другой пароль")
+    assert all(guest("GET", f"/s/{closed}/{route}?path=a.txt")[0] == 401 for route in ("list", "file", "picture", "pages"))
+    code, _, headers = guest("POST", f"/s/{closed}/enter", "пароль 1".encode())
+    ticket = headers["Set-Cookie"].split(";")[0]
+    assert code == 200 and "HttpOnly" in headers["Set-Cookie"] and guest("GET", f"/s/{closed}/file?path=a.txt", cookie=ticket)[1] == b"a"
+    assert guest("GET", f"/s/{other}/list", cookie=ticket)[0] == 401
+    assert [guest("POST", f"/s/{closed}/enter", b"wrong")[0] for _ in range(6)] == [403] * 5 + [429]
+    assert guest("POST", f"/s/{closed}/enter", "пароль 1".encode())[0] == 429
+    kept = (MOUNT / ".telegram-disk.json").read_text()
+    assert "пароль 1" not in kept and "другой пароль" not in kept
+
+    # The link follows the folder, stops in the trash, at its time, and when it is turned off.
+    assert page("POST", "/api/move?path=Trip/Day 2&to=Trip/Day 9")[0] == 200 and guest("GET", f"/s/{view}/list")[0] == 200
+    assert page("POST", "/api/trash?path=Trip/Day 9")[0] == 200 and guest("GET", f"/s/{view}/list")[0] == 404
+    box = next(item["id"] for item in json.loads(page("GET", "/api/trash")[1]) if item["name"] == "Day 9")
+    assert page("POST", f"/api/restore?id={box}")[0] == 200 and guest("GET", f"/s/{view}/list")[0] == 200
+    assert page("POST", "/api/move?path=Trip/Day 9&to=Trip/Day 2")[0] == 200
+    notes = json.loads((MOUNT / ".telegram-disk.json").read_text())
+    notes["links"][view]["until"] = time.time() - 1
+    (MOUNT / ".telegram-disk.json").write_text(json.dumps(notes))
+    assert guest("GET", f"/s/{view}/list")[0] == 404 and guest("GET", f"/s/{both}/list")[0] == 200
+    listed = [item for item in json.loads(page("GET", "/api/state")[1])["shared"] if "link" in item]
+    assert view not in {item["link"] for item in listed} and not any("lock" in item or "salt" in item for item in listed)
+    for item in listed:
+        assert tunnels() and page("POST", f"/api/unlink?link={item['link']}")[0] == 200
+        assert guest("GET", f"/s/{item['link']}/list")[0] == 404
+    wait_tunnel(False)
+
+    # Nobody at the Mac: the links go off before the disk locks. And stopping the page closes the way in too, however it stops.
+    last = link("Trip/a.txt")
+    wait_tunnel(True)
+    (STATE / "links-away").touch()
+    assert guest("GET", f"/s/{last}/list")[0] == 404
+    wait_tunnel(False)
+    (STATE / "links-away").unlink()
+    wait_tunnel(True)
+    os.kill(int(subprocess.run(["lsof", "-tnP", "-iTCP:8793", "-sTCP:LISTEN"], capture_output=True, text=True).stdout), signal.SIGKILL)
+    wait_tunnel(False)
+    disk("web")
+    wait_tunnel(True)
+    stop_page()
+    wait_tunnel(False)
+    disk("web")
+    wait_tunnel(True)
+
+
 def check_page():
     disk("web")
     assert page("GET", "/", key=False)[0] == 200              # the page itself holds nothing secret
@@ -196,6 +332,7 @@ def check_page():
     assert "chunk_size = 64Mi" in (STATE / "rclone.conf").read_text()
     assert page("POST", "/api/part?size=496")[0] == 200 and json.loads(page("GET", "/api/state")[1])["part"] == 496
     assert page("POST", "/api/part?size=64")[0] == 200 and "chunk_size = 64Mi" in (STATE / "rclone.conf").read_text()
+    check_links()
     stop_page()
 
 
@@ -271,6 +408,11 @@ def main():
     assert {name: digest(MOUNT / name) for name in want} == want
     assert (MOUNT / "docs" / SECRET_NAME).read_bytes() == SECRET_TEXT
     assert (MOUNT / "early.txt").read_bytes() == b"early"
+    disk("web")                                              # links of the main account do not open from the copy
+    assert json.loads((MOUNT / ".telegram-disk.json").read_text())["links"]
+    assert json.loads(page("GET", "/api/state")[1])["readOnly"]
+    assert all(guest("GET", f"/s/{token}/list")[0] == 404 for token in json.loads((MOUNT / ".telegram-disk.json").read_text())["links"])
+    stop_page()
     disk("close")
 
     # Deleted by mistake: gone from the disk, still in the trash of the second copy.

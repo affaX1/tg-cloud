@@ -65,7 +65,7 @@ This opens the disk's page. It works only on this Mac and only through the link 
 - **Categories.** Photos, videos, music, documents, archives and other fold away in the sidebar. Settings chooses which of them are listed.
 - **Hidden photos and videos.** Off by default. Hidden ones are blurred until you click them, and blur again when you leave the folder. Settings turns this on for the whole disk, the menu of a file or folder only for that one. It is a cover against someone looking at the screen, not extra encryption.
 - **Preview.** Photos with zoom and rotation, videos, music, PDF and text.
-- **Share.** Sends through macOS: AirDrop, Messages, Telegram and others. The copy you send is not encrypted. There are no public links: they would open the storage to the internet.
+- **Share.** Sends a copy through macOS (AirDrop, Messages, Telegram and others), or creates a link that opens in any browser. A link shows one file or folder, can have a password and an end date, and can let people add files to the folder. Make one for each person, and turn off just that one later.
 - **Storage.** What takes the space, the largest files, and how much is in Telegram and on this Mac.
 - **Trash.** What you delete on the page waits there until you empty it. What you delete in Finder does not go there.
 - **Settings.** Accounts, copies, channels, part size, appearance. A dot next to Settings means there are new files since the last Save Now.
@@ -88,6 +88,15 @@ Measured on a home connection: 200 MB went up in 38 seconds and came down in 58,
 
 Run `./disk copy` (Save Now) after important uploads. Without a fresh parts list the files cannot be put together if the Mac is lost, and the second copy gets new files only this way. What you deleted or changed stays in the second copy for 30 more days, in the folder `trash`. In the main account it stays in the Teldrive trash and in the channel until you empty that trash at http://127.0.0.1:8791.
 
+## Links for other people
+
+Links need [Tailscale](https://tailscale.com), a free app, with Funnel allowed once in your account: the Share window opens that page. Nothing is uploaded anywhere else. The other person's browser talks to your Mac, and Tailscale passes the encrypted connection on without being able to read it.
+
+- A link works while the Mac is awake and the disk is unlocked. "Keep working when I step away" keeps both that way while a link is on. Closing the lid still locks the disk.
+- The way in from the internet is open only while at least one link is on. It leads to a separate small server that knows only the files behind the links, not the disk's page.
+- People who can add files cannot replace or delete anything.
+- Whoever has the link can open it, so set a password for anything private and send it separately. Five wrong passwords in a minute close that link for the rest of the minute.
+
 ## When something is lost
 
 **The main account is blocked.** `./disk open b` opens the second copy for reading.
@@ -107,6 +116,7 @@ Run `./disk copy` (Save Now) after important uploads. Without a fresh parts list
 | to the channel | unreadable parts, their size, dates, and which parts belong to one file |
 | to the Teldrive server | the same, and the Telegram sign-in: they can delete parts but not read them |
 | to a Mac that is off or locked | a closed image that needs the password |
+| to a link you created | the file or folder behind it, until you turn it off |
 | to a Mac with the disk open | **everything on the disk** |
 
 Teldrive answers only this Mac. Do not open its port to the internet without HTTPS and restricted access.

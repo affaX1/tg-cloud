@@ -12,7 +12,7 @@
   ./disk restore FILE   restore the parts list from index-*.bin downloaded from a channel
 """
 import base64, contextlib, datetime, errno, gzip, hashlib, hmac, http.server, itertools, json, mimetypes, os, random, re, secrets
-import shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -27,6 +27,11 @@ CONF, ENV, SOCK = STATE / "rclone.conf", STATE / "env", STATE / "rc.sock"
 IMAGE, VAULT = STATE / "vault.sparsebundle", STATE / "vault"
 KEEP_DAYS = 30
 WEB_PORT = int(os.environ.get("TGC_WEB_PORT", 8790))
+LINKS_PORT = WEB_PORT + 5  # what other people's links reach. The disk's own page is never on it
+TAILSCALE = os.environ.get("TGC_TAILSCALE") or shutil.which("tailscale", path=os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin"
+                                                            ":/Applications/Tailscale.app/Contents/MacOS")
+STAY = STATE / "links-stay"  # exists: the disk and the Mac stay awake while a link is on
+AWAY = STATE / "links-away"  # exists: nobody uses the Mac and the disk is about to lock, so the links are off already
 
 
 def die(text):
@@ -260,6 +265,7 @@ def open_disk(name="a", *, password=None):
         die(f"the folder {MOUNT} is not empty.")
     if VAULT.is_dir() and os.path.ismount(VAULT):
         close()
+    AWAY.unlink(missing_ok=True)
     password = password or ask("Disk password:", hidden=True)
     # Gives the space of already uploaded files back to the Mac.
     run("hdiutil", "compact", IMAGE, "-quiet", "-stdinpass", "-batteryallowed", input=password.encode(),
@@ -285,7 +291,7 @@ def open_disk(name="a", *, password=None):
                  "--option", "locallocks",
                  "--cache-dir", str(VAULT / f"cache-{name}"), "--vfs-cache-mode", "full", "--vfs-cache-max-size", "40G",
                  "--vfs-cache-min-free-space", "2G", "--vfs-write-back", WRITE_BACK, "--transfers", "2",
-                 "--rc", "--rc-addr", f"unix://{SOCK}", "--rc-no-auth"] + (["--read-only"] if name == "b" else []),
+                 "--rc", "--rc-addr", f"unix://{SOCK}", "--rc-no-auth"] + (["--read-only", "--option", "rdonly"] if name == "b" else []),
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         for _ in range(60):
             if os.path.ismount(MOUNT):
@@ -340,7 +346,10 @@ def watch():
             continue
         checked, before, moved = now_mono, moved, (rc("core/stats") or {}).get("bytes")
         idle = re.search(r'"HIDIdleTime" = (\d+)', run("ioreg", "-c", "IOHIDSystem", capture_output=True, text=True).stdout)
-        if idle and int(idle.group(1)) / 1e9 > IDLE_SECONDS and moved == before and not pending() and close(force=False):
+        # Guests must not hold the disk open: their links go off first, and half a minute later nothing of theirs is running.
+        away = bool(idle) and int(idle.group(1)) / 1e9 > IDLE_SECONDS and not staying()
+        AWAY.touch() if away else AWAY.unlink(missing_ok=True)
+        if away and moved == before and not pending() and close(force=False):
             return notify("Nobody used the Mac for a while, the disk is locked.")
 
 
@@ -429,7 +438,7 @@ def restore(file):
 # --- the page in the browser
 
 # macOS keeps its own notes in the first two, the page its trash and its notes in the others.
-SERVICE_FILE = re.compile(r"(^|/)(\._[^/]*|\.DS_Store|\.trash|\.telegram-disk\.json(\.new|\.touch)?)$")
+SERVICE_FILE = re.compile(r"(^|/)(\._[^/]*|\.DS_Store|\.trash|\.telegram-disk\.json(\.new|\.touch)?)$", re.I)  # the disk does not tell .trash from .Trash
 TRASH = MOUNT / ".trash"
 PICTURES = threading.Semaphore(3)
 NOTES, NOTES_LOCK = MOUNT / ".telegram-disk.json", threading.RLock()  # on the disk: encrypted, and not lost with this Mac
@@ -441,7 +450,7 @@ def place(path):
 
 def notes():
     """covers: is the picture hidden until a click? The nearest folder decides, "" is the whole disk."""
-    empty = {"bookmarks": [], "shared": [], "covers": {}}  # "shared": [{"path", "to", "time"}]
+    empty = {"bookmarks": [], "shared": [], "covers": {}, "links": {}}  # "shared": [{"path", "to", "time"}], links: see make_link
     return dict(empty, **json.loads(NOTES.read_text())) if NOTES.exists() else empty
 
 
@@ -459,7 +468,8 @@ def follow(old, new):
         kept = notes()
         fresh = {"bookmarks": [moved(path) for path in kept["bookmarks"]],
                  "shared": [dict(entry, path=moved(entry["path"])) for entry in kept["shared"]],
-                 "covers": {moved(path): on for path, on in kept["covers"].items()}}
+                 "covers": {moved(path): on for path, on in kept["covers"].items()},
+                 "links": {token: dict(link, path=moved(link["path"])) for token, link in kept["links"].items()}}
         if fresh != kept:
             save_notes(fresh)
 
@@ -591,6 +601,99 @@ def share(paths, to=""):
     return sent
 
 
+# --- links for other people
+
+def links():
+    return {token: link for token, link in notes()["links"].items() if not link["until"] or link["until"] > time.time()}
+
+
+def live_links():
+    """Those that open now. None from the second copy: it is read-only and may still have links that were turned off since."""
+    if AWAY.exists() or os.statvfs(MOUNT).f_flag & os.ST_RDONLY:
+        return {}
+    return {token: link for token, link in links().items() if not link["path"].startswith(".trash/")}
+
+
+def staying():
+    with contextlib.suppress(OSError, ValueError):  # when in doubt the disk locks
+        return STAY.exists() and bool(live_links())
+
+
+def lock(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600_000).hex()
+
+
+def make_link(path, who="", add=False, hours=0, password=""):
+    """The links are kept on the disk itself: no link works while it is locked. A password is never kept, only its hash."""
+    if 0 < len(password) < 8:  # five tries a minute are 50 000 in a week
+        raise ValueError("short password")
+    token, salt = secrets.token_urlsafe(24), secrets.token_hex(16)
+    with NOTES_LOCK:
+        kept = notes()
+        save_notes(dict(kept, links=dict(links(), **{token: {
+            "path": place(path), "who": str(who)[:80], "add": bool(add) and path.is_dir(), "time": time.time(),
+            "until": time.time() + int(hours) * 3600 if hours else 0, "salt": salt, "lock": lock(password, salt) if password else ""}})))
+    return token
+
+
+class Tunnel:
+    """The way in from the internet, open only while the disk is unlocked and a link is on.
+    Tailscale Funnel passes the encrypted connection on to this Mac and cannot read it."""
+
+    def __init__(self):
+        self.process, self.text, self.stay, self.again, self.missing = None, "", False, 0, {}
+
+    def tend(self):
+        while True:
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                wanted = bool(TAILSCALE and os.path.ismount(MOUNT) and live_links())
+                if wanted:
+                    self.drop_dead()
+                if self.process and (not wanted or self.process.poll() is not None or self.stay != STAY.exists()):
+                    self.again = time.monotonic() + (10 if wanted and self.process.poll() is not None else 0)
+                    self.stop()
+                if wanted and not self.process and time.monotonic() >= self.again:
+                    self.start()
+            time.sleep(1)
+
+    def drop_dead(self):
+        """A link is for the item it was made for, not for a later one with the same name."""
+        gone = [token for token, link in live_links().items() if not (MOUNT / link["path"]).exists()]
+        self.missing = {token: self.missing.get(token, time.monotonic()) for token in gone}
+        dead = [token for token, since in self.missing.items() if time.monotonic() - since > 10]
+        with NOTES_LOCK:
+            if dead and os.path.ismount(MOUNT):
+                save_notes(dict(notes(), links={token: link for token, link in links().items() if token not in dead}))
+
+    # Ends the program also when this one is killed: then nobody holds the other end of its input any more.
+    LEASH = 'exec 3<&0; "$@" & way=$!; { cat <&3 >/dev/null; kill $way; } & wait $way'
+
+    def start(self):
+        self.text, self.stay = "", STAY.exists()
+        self.process = subprocess.Popen(["caffeinate", "-i"] * self.stay + ["/bin/sh", "-c", self.LEASH, "sh", TAILSCALE, "funnel", str(LINKS_PORT)],
+                                        text=True, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        threading.Thread(target=self.listen, args=(self.process,), daemon=True).start()
+
+    def listen(self, process):
+        for line in process.stdout:
+            if process is self.process:
+                self.text = (self.text + line)[-4000:]
+
+    def stop(self):
+        process, self.process = self.process, None
+        for way in (signal.SIGTERM, signal.SIGKILL) if process else ():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, way)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(5)
+
+    def state(self):
+        address = re.search(r"https://[\w.-]+\.ts\.net", self.text)
+        allow = re.search(r"https://login\.tailscale\.com/\S+", self.text)
+        return {"app": bool(TAILSCALE), "address": address.group() if address and self.process else "", "stay": STAY.exists(),
+                "allow": allow.group() if allow and not address else "", "text": "" if allow or address else self.text.strip()[-300:]}
+
+
 def storage():
     """What the Storage page shows besides the files themselves."""
     channels = json.loads(teldrive("a", "GET", "/storage/stats"))["channels"]
@@ -617,9 +720,14 @@ def pdf(*args):
     return int(run("osascript", "-l", "JavaScript", "-e", PDF, *args, capture_output=True, text=True, timeout=120).stdout or 0)
 
 
-def picture(path, side, page=None):
+def pages(path):
+    with PICTURES:
+        return pdf(path)
+
+
+def picture(path, side, page=""):
     """A small JPEG made by macOS, kept in the vault: the photo itself comes from Telegram only once."""
-    info = path.stat()
+    info, page = path.stat(), str(int(page)) if page.isdecimal() else None  # one name for 1, 01 and 001
     side = f"{side}-{page}" if page else side
     small = VAULT / "pictures" / f"{hashlib.sha256(f'{path}|{info.st_size}|{info.st_mtime}'.encode()).hexdigest()}-{side}.jpg"
     if not small.exists():  # shortcut: never cleaned up, about 30 KB per photo; prune when a vault holds 100 000 of them
@@ -628,6 +736,9 @@ def picture(path, side, page=None):
             if page:
                 pdf(path, page, side.partition("-")[0], small)
             else:
+                shape = re.findall(r"pixel\w+: (\d+)", run("sips", "-g", "pixelWidth", "-g", "pixelHeight", path, capture_output=True, text=True, timeout=120).stdout)
+                if len(shape) != 2 or int(shape[0]) * int(shape[1]) > 2e8:  # macOS unpacks the whole picture, 4 bytes a point
+                    raise ValueError("no picture, or too large")
                 run("sips", "-s", "format", "jpeg", "-Z", side, path, "--out", small, capture_output=True, timeout=120)
     return small
 
@@ -682,8 +793,11 @@ class Panel:
             kept = notes()
             state["covers"] = kept["covers"]
             state["bookmarks"] = [item for item in map(about, kept["bookmarks"]) if item]
+            open_links = [dict(entry, link=token) for token, entry in links().items()]
             state["shared"] = [dict(about(entry["path"]) or {"name": entry["path"].rpartition("/")[2], "within": "", "gone": True},
-                                    to=entry["to"], time=entry["time"]) for entry in kept["shared"]]
+                                    **{key: entry[key] for key in ("to", "time", "link", "who", "add", "until") if key in entry}, locked=bool(entry.get("lock")))
+                               for entry in kept["shared"] + open_links]
+            state["tunnel"] = Page.tunnel.state()
             state["queue"] = {item["name"]: item["tries"] for item in (rc("vfs/queue") or {}).get("queue") or []
                               if not SERVICE_FILE.search(item["name"])}
             state["moving"] = {item["name"]: {"bytes": item.get("bytes", 0), "eta": item.get("eta")}
@@ -692,7 +806,8 @@ class Panel:
 
 
 class Page(http.server.BaseHTTPRequestHandler):
-    panel, token, file_key = Panel(), "", secrets.token_urlsafe(24)
+    panel, tunnel, token, file_key = Panel(), Tunnel(), "", secrets.token_urlsafe(24)
+    server_version, sys_version = "disk", ""
 
     def head(self, code, kind, length, policy=None, **extra):
         self.send_response(code)
@@ -706,10 +821,13 @@ class Page(http.server.BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
 
-    def answer(self, code, body=b"", kind="application/json"):
+    def answer(self, code, body=b"", kind="application/json", **extra):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.head(code, kind + "; charset=utf-8", len(body))
+        self.head(code, kind + "; charset=utf-8", len(body), **extra)
         self.wfile.write(body)
+
+    def body(self, limit=2**20):
+        return self.rfile.read(max(0, min(int(self.headers.get("Content-Length", 0)), limit)))
 
     def send_file(self, path, download=False):
         """Files from the disk are never trusted: their policy lets no script run."""
@@ -733,6 +851,10 @@ class Page(http.server.BaseHTTPRequestHandler):
                     raise ConnectionError("the file became shorter")
                 self.wfile.write(block)
                 left -= len(block)
+                self.moved(len(block))
+
+    def moved(self, count):
+        """After every block of a transfer. A guest's transfer can end here."""
 
     def handle_request(self):
         # The Host check stops other sites that point their own name at this Mac; the token stops everyone else.
@@ -776,7 +898,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         if route == ("GET", "/api/storage"):
             return self.answer(200, storage())
         if route == ("POST", "/api/share"):
-            paths = [self.inside(text) for text in json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 2**20)))]
+            paths = [self.inside(text) for text in json.loads(self.body())]
             if not paths or not all(item and item != MOUNT.resolve() and item.exists() for item in paths):
                 return self.answer(400, {"error": "There is no such place on the disk."})
             return self.answer(200, share(paths, query.get("way", "")))
@@ -788,6 +910,12 @@ class Page(http.server.BaseHTTPRequestHandler):
             with NOTES_LOCK:
                 kept = notes()
                 save_notes(dict(kept, shared=[entry for entry in kept["shared"] if str(entry["time"]) != query.get("time")]))
+        elif route == ("POST", "/api/unlink"):
+            with NOTES_LOCK:
+                kept = notes()
+                save_notes(dict(kept, links={token: link for token, link in links().items() if token != query.get("link")}))
+        elif route == ("POST", "/api/stay"):
+            STAY.unlink(missing_ok=True) if "off" in query else STAY.touch()
         elif route == ("POST", "/api/cover") and path.exists():
             with NOTES_LOCK:
                 kept, where = notes(), "" if path == MOUNT.resolve() else place(path)
@@ -798,11 +926,11 @@ class Page(http.server.BaseHTTPRequestHandler):
         elif route == ("GET", "/api/file"):
             return self.send_file(path, "download" in query)
         elif route == ("GET", "/api/picture"):
-            page = query.get("page", "")
-            return self.send_file(picture(path, 1600 if query.get("size") == "large" else 400, page if page.isdecimal() else None))
+            return self.send_file(picture(path, 1600 if query.get("size") == "large" else 400, query.get("page", "")))
         elif route == ("GET", "/api/pages"):
-            return self.answer(200, pdf(path))
+            return self.answer(200, pages(path))
         elif route == ("PUT", "/api/file"):
+            path.parent.mkdir(parents=True, exist_ok=True)
             return self.receive(path)
         elif route == ("POST", "/api/folder"):
             path.mkdir()
@@ -815,6 +943,9 @@ class Page(http.server.BaseHTTPRequestHandler):
                 kept = notes()
                 others = [item for item in kept["bookmarks"] if item != place(path)]
                 save_notes(dict(kept, bookmarks=others + [place(path)] * ("off" not in query)))
+        elif route == ("POST", "/api/link") and path.exists():
+            wish = json.loads(self.body())
+            return self.answer(200, {"link": make_link(path, **{key: wish[key] for key in ("who", "add", "hours", "password") if key in wish})})
         elif route == ("POST", "/api/trash"):
             trash(path)
         elif route == ("POST", "/api/open"):
@@ -826,16 +957,16 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.answer(200, {})
 
     @staticmethod
-    def inside(text):
-        path = (MOUNT / text).resolve()
-        return path if path == MOUNT.resolve() or MOUNT.resolve() in path.parents else None
+    def inside(text, base=MOUNT):
+        path = (base / text).resolve()
+        return path if path == base.resolve() or base.resolve() in path.parents else None
 
     def receive(self, path):
         left = int(self.headers.get("Content-Length", -1))
         if left < 0 or path.name.startswith("._"):
             return self.answer(400, {"error": "This file cannot be added."})
-        path.parent.mkdir(parents=True, exist_ok=True)
         file = open(path, "xb")
+        mine = os.fstat(file.fileno()).st_ino
         try:
             with file:
                 while left:
@@ -844,10 +975,17 @@ class Page(http.server.BaseHTTPRequestHandler):
                         raise ConnectionError("the browser stopped sending")
                     file.write(block)
                     left -= len(block)
+                    self.moved(len(block))
         except BaseException:
-            path.unlink(missing_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                if path.stat().st_ino == mine:  # not another file that took this name meanwhile
+                    path.unlink()
             raise
+        self.received(path)
         self.answer(201, {})
+
+    def received(self, path):
+        pass
 
     def do_GET(self):
         try:
@@ -868,6 +1006,108 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass  # paths would show file names
 
 
+class Guest(Page):
+    """What a link opens, for people on the internet. It reaches only the files of that link, on a port of its own."""
+    timeout = 60
+    key, seats, gate, wrong = secrets.token_bytes(32), threading.BoundedSemaphore(40), threading.Lock(), {}
+
+    def handle(self):
+        if self.seats.acquire(blocking=False):
+            self.slow = threading.Timer(30, self.hang_up)  # for those who send their question letter by letter
+            self.slow.start()
+            try:
+                super().handle()
+            finally:
+                self.slow.cancel()
+                self.seats.release()
+
+    def hang_up(self):
+        with contextlib.suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RDWR)
+
+    def moved(self, count):
+        """A transfer ends when its link is turned off, when it crawls, and when an upload would fill this Mac."""
+        self.total, now = self.total + count, time.monotonic()
+        if now < self.look_at:
+            return
+        self.look_at = now + 1
+        if self.link not in live_links() or (now - self.began > 60 and self.total / (now - self.began) < 20_000):
+            raise ConnectionError("this transfer has to stop")
+        if self.command == "PUT" and not self.room():
+            raise OSError(errno.ENOSPC, "there is no room for this file now")
+
+    def received(self, path):
+        """So that macOS warns before it opens a program from a stranger."""
+        if run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};TelegramDisk;", path, check=False).returncode:
+            path.unlink()
+            raise OSError(errno.EIO, "the file could not be marked")
+
+    def room(self, more=0):
+        """The vault is where files wait for Telegram, STATE is the Mac itself."""
+        return min(shutil.disk_usage(place).free for place in (STATE, VAULT)) > more + 5e9
+
+    def enter(self, token, link, given):
+        """Five wrong passwords in a minute close the door for the rest of it, whoever tries."""
+        with self.gate:
+            recent = [tried for tried in self.wrong.get(token, []) if tried > time.monotonic() - 60]
+            if len(recent) >= 5:
+                return self.answer(429, {"error": "Too many tries. Wait a minute."})
+            if not hmac.compare_digest(lock(given, link["salt"]), link["lock"]):
+                self.wrong[token] = recent + [time.monotonic()]
+                return self.answer(403, {"error": "Wrong password."})
+            self.wrong.pop(token, None)
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        self.answer(200, {}, Set_Cookie=f"pass={self.ticket(token)}; Path=/s/{token}; HttpOnly; SameSite=Strict{secure}")
+
+    def ticket(self, token):
+        return hmac.new(self.key, token.encode(), hashlib.sha256).hexdigest()
+
+    def handle_request(self):
+        url = urllib.parse.urlsplit(self.path)
+        found = re.fullmatch(r"/s/([\w-]{32})(?:/(\w+))?", url.path)
+        if not found:
+            return self.answer(404)
+        token, route = found.group(1), (self.command, found.group(2))
+        given = self.body(1000).decode(errors="replace") if self.command == "POST" else ""
+        self.slow.cancel()
+        self.link, self.total, self.began, self.look_at = token, 0, time.monotonic(), 0
+        if route == ("GET", None):  # the same for every link, also for one that never was
+            return self.answer(200, (ROOT / "link.html").read_bytes(), "text/html")
+        link = live_links().get(token) if os.path.ismount(MOUNT) else None
+        base = link and MOUNT / link["path"]
+        if not link or not base.exists():
+            return self.answer(404, {"error": "This link does not work any more."})
+        if link["lock"]:
+            if route == ("POST", "enter"):
+                return self.enter(token, link, given)
+            shown = re.search(r"(?:^|; )pass=(\w+)", self.headers.get("Cookie", ""))
+            if not shown or not hmac.compare_digest(shown.group(1).encode(), self.ticket(token).encode()):
+                return self.answer(401, {"error": "This link has a password."})
+        query = dict(urllib.parse.parse_qsl(url.query))
+        path = self.inside(query.get("path", ""), base)
+        if not path or any(SERVICE_FILE.search(part) for part in path.relative_to(MOUNT.resolve()).parts):
+            return self.answer(404, {"error": "There is no such file here."})
+        if route == ("PUT", "file") and link["add"] and path != base.resolve():
+            if not self.room(int(self.headers.get("Content-Length", 0))):
+                return self.answer(507, {"error": "There is no room for this file now."})
+            return self.receive(path)
+        if self.command != "GET" or not path.exists():
+            return self.answer(404, {"error": "There is no such file here."})
+        if route[1] == "list":
+            info = about(link["path"])
+            return self.answer(200, {"name": info["name"], "folder": info["folder"], "add": link["add"], "until": link["until"],
+                                     "items": listing(path) if path.is_dir() else [{key: info[key] for key in ("name", "folder", "size", "time")}]})
+        if path.is_dir():
+            return self.answer(404)
+        if route[1] == "file":
+            return self.send_file(path, "download" in query)
+        if route[1] == "picture":
+            return self.send_file(picture(path, 1600 if query.get("size") == "large" else 400, query.get("page", "")))
+        if route[1] == "pages":
+            return self.answer(200, pages(path))
+        self.answer(404)
+
+
 def web_token():
     file = STATE / "web-token"
     if not file.exists():
@@ -877,7 +1117,16 @@ def web_token():
 
 def serve():
     Page.token = web_token()
-    http.server.ThreadingHTTPServer(("127.0.0.1", WEB_PORT), Page).serve_forever()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    pages = http.server.ThreadingHTTPServer(("127.0.0.1", WEB_PORT), Page)
+    links = http.server.ThreadingHTTPServer(("127.0.0.1", LINKS_PORT), Guest)
+    threading.Thread(target=links.serve_forever, daemon=True).start()
+    threading.Thread(target=Page.tunnel.tend, daemon=True).start()
+    try:
+        pages.serve_forever()
+    finally:
+        Page.tunnel.again = float("inf")
+        Page.tunnel.stop()
 
 
 def web():
@@ -899,7 +1148,7 @@ def web():
                 break
             time.sleep(0.25)
         else:
-            die(f"the page did not start, is port {WEB_PORT} taken?")
+            die(f"the page did not start, is port {WEB_PORT} or {LINKS_PORT} taken?")
     # The key after # stays in the browser and is not sent with the address.
     print(f"The disk's page: {address}#{web_token()}")
     if not TEST:

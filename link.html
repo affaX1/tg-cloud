@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Shared files</title>
+<style>
+  :root {
+    --page: light-dark(#fcfcfb, #1d1d1c);
+    --raised: light-dark(#ffffff, #323230);
+    --ink: light-dark(#232220, #eceae6);
+    --quiet: light-dark(#6a6864, #a6a39d);
+    --line: light-dark(#1e1c1917, #ffffff17);
+    --fill: light-dark(#1e1c190d, #ffffff12);
+    --press: light-dark(#1e1c191c, #ffffff24);
+    --accent: light-dark(#3d4a40, #b7c3b2);
+    --on-accent: light-dark(#fbfbf9, #1d1f1c);
+    --alarm: light-dark(#9a392b, #ec9d8f);
+    color-scheme: light dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0 auto; max-width: 860px; min-height: 100dvh; padding: 32px 20px 48px; background: var(--page); color: var(--ink); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  h1, h2, p, ul { margin: 0; padding: 0; }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
+  .pill { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 16px; border: 0; border-radius: 18px; background: var(--fill); font-weight: 500; text-decoration: none; color: inherit; white-space: nowrap; cursor: pointer; }
+  .pill:hover { background: var(--press); }
+  .pill.main { background: var(--accent); color: var(--on-accent); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+  header div { flex: 1 1 240px; min-width: 0; }
+  h1 { font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  header p, small { color: var(--quiet); font-size: 13px; }
+  ul { list-style: none; }
+  li { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+  li > button { flex: 1; min-width: 0; min-height: 54px; padding: 8px 6px; border: 0; background: none; text-align: left; cursor: pointer; }
+  li > button:hover { background: var(--fill); }
+  li b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+  li a { flex: none; }
+  #middle { display: grid; place-items: center; min-height: 60dvh; text-align: center; }
+  form { width: min(320px, 100%); display: grid; gap: 12px; }
+  form input { height: 42px; padding: 0 14px; border: 1px solid var(--press); border-radius: 10px; background: var(--raised); font-size: 16px; }
+  #trouble { min-height: 1.45em; color: var(--alarm); }
+  #note { padding: 12px 6px; color: var(--quiet); }
+  #note.bad { color: var(--alarm); }
+  dialog { width: min(1000px, 96vw); height: min(780px, 92dvh); padding: 0; border: 0; border-radius: 16px; background: var(--raised); color: var(--ink); }
+  dialog[open] { display: flex; flex-direction: column; }
+  dialog::backdrop { background: #00000066; }
+  dialog header { padding: 12px 14px; border: 0; }
+  dialog h2 { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #stage { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; background: var(--fill); }
+  #stage > :is(img, video) { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+  #stage.pages { display: block; padding: 12px; }
+  #stage.pages img { display: block; width: 100%; height: auto; min-height: 200px; margin: 0 auto 12px; background: #fff; }
+</style>
+
+<main id="files" hidden>
+  <header>
+    <button class="pill" id="back" hidden>Back</button>
+    <div><h1 id="name"></h1><p id="about"></p></div>
+    <button class="pill" id="saveAll" hidden>Download All</button>
+    <button class="pill main" id="add" hidden>Add Files</button>
+    <input type="file" id="chosen" multiple hidden>
+  </header>
+  <ul id="list"></ul>
+  <p id="note" role="status"></p>
+</main>
+<main id="middle">
+  <p id="dead" hidden></p>
+  <form id="enter" hidden>
+    <h1>This link has a password</h1>
+    <input type="password" id="password" aria-label="Password" autocomplete="off" required>
+    <button class="pill main">Open</button>
+    <p id="trouble" role="alert"></p>
+  </form>
+</main>
+<dialog id="look" aria-labelledby="lookName">
+  <header><h2 id="lookName"></h2><a class="pill" id="lookSave" download>Download</a><button class="pill" id="lookClose">Close</button></header>
+  <div id="stage"></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id)
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children)
+  return node
+}
+const base = location.pathname.replace(/\/$/, '')
+const url = (route, path = '', more = {}) => `${base}/${route}?${new URLSearchParams({ path, ...more })}`
+const PICTURE = /\.(jpe?g|png|gif|webp|heic|heif|avif|tiff?|bmp)$/i, VIDEO = /\.(mp4|mov|m4v|webm)$/i, SOUND = /\.(mp3|m4a|aac|wav|flac)$/i
+const size = bytes => {
+  const unit = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']].find(([limit]) => bytes >= limit)
+  return unit ? `${(bytes / unit[0]).toLocaleString('en', { maximumFractionDigits: 1 })} ${unit[1]}` : `${bytes} bytes`
+}
+const day = seconds => new Date(seconds * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+let folder = [], shown = null
+
+async function ask(method, address, body) {
+  const answer = await fetch(address, { method, body }).catch(() => null)
+  const got = await answer?.json().catch(() => ({})) ?? {}
+  return { status: answer?.status ?? 0, got, error: got.error ?? (answer ? 'That did not work, try again.' : 'There is no connection to the files now.') }
+}
+function say(text, bad = false) {
+  $('note').textContent = text
+  $('note').className = bad ? 'bad' : ''
+}
+async function draw() {
+  const { status, got, error } = await ask('GET', url('list', folder.join('/')))
+  $('files').hidden = status !== 200
+  $('middle').hidden = status === 200
+  $('enter').hidden = status !== 401
+  $('dead').hidden = status === 401
+  if (status === 401) return $('password').focus()
+  if (status !== 200) { $('dead').textContent = status === 404 ? 'This link does not work any more. It was turned off, or its time is over.' : error; return }
+  shown = got
+  const items = got.items.sort((a, b) => b.folder - a.folder || a.name.localeCompare(b.name, 'en', { numeric: true })), files = items.filter(item => !item.folder)
+  document.title = $('name').textContent = folder.at(-1) ?? got.name
+  $('about').textContent = [got.folder && `${items.length} ${items.length === 1 ? 'item' : 'items'}`, got.until && `The link works until ${day(got.until)}`].filter(Boolean).join('. ')
+  $('back').hidden = !folder.length
+  $('add').hidden = !got.add
+  $('saveAll').hidden = files.length < 2
+  $('saveAll').onclick = () => files.forEach((item, i) => setTimeout(save, i * 500, item)) // the browser drops downloads that start together
+  $('list').replaceChildren(...items.map(item => el('li', {},
+    el('button', { onclick: () => open(item) }, el('b', { textContent: item.name }), el('small', { textContent: item.folder ? 'Folder' : `${size(item.size)}, ${day(item.time)}` })),
+    item.folder ? '' : el('a', { className: 'pill', textContent: 'Download', href: url('file', where(item), { download: 1 }), download: item.name }))))
+  if (!items.length) say('There are no files here yet.')
+}
+const where = item => shown.folder ? [...folder, item.name].join('/') : ''
+const save = item => el('a', { href: url('file', where(item), { download: 1 }), download: item.name }).click()
+function go(path) {
+  folder = path
+  say('')
+  return draw()
+}
+$('back').onclick = () => go(folder.slice(0, -1))
+
+async function open(item) {
+  if (item.folder) return go([...folder, item.name])
+  const path = where(item), stage = $('stage'), cannot = () => stage.replaceChildren(el('p', { textContent: 'There is no preview for this file. Download it instead.' }))
+  $('lookName').textContent = item.name
+  $('lookSave').href = url('file', path, { download: 1 })
+  $('lookSave').download = item.name
+  stage.className = ''
+  stage.replaceChildren(el('p', { textContent: 'Loading…' }))
+  $('look').showModal()
+  if (PICTURE.test(item.name)) stage.replaceChildren(el('img', { alt: item.name, src: url('picture', path, { size: 'large' }), onerror: cannot }))
+  else if (VIDEO.test(item.name)) stage.replaceChildren(el('video', { controls: true, src: url('file', path), onerror: cannot }))
+  else if (SOUND.test(item.name)) stage.replaceChildren(el('audio', { controls: true, src: url('file', path), onerror: cannot }))
+  else if (/\.pdf$/i.test(item.name)) {
+    const { got } = await ask('GET', url('pages', path))
+    if (!(got > 0)) return cannot()
+    stage.className = 'pages'
+    stage.replaceChildren(...Array.from({ length: got }, (_, page) => el('img', { loading: 'lazy', alt: `Page ${page + 1}`, src: url('picture', path, { size: 'large', page }) })))
+  } else cannot()
+}
+$('lookClose').onclick = () => $('look').close()
+$('look').onclose = () => $('stage').replaceChildren()
+
+$('enter').onsubmit = async event => {
+  event.preventDefault()
+  $('trouble').textContent = ''
+  const { status, error } = await ask('POST', url('enter'), $('password').value)
+  $('password').value = ''
+  if (status === 200) return draw()
+  $('trouble').textContent = error
+  $('password').focus()
+}
+
+function send(file, words) {
+  return new Promise(done => {
+    const request = new XMLHttpRequest() // fetch does not tell how much was sent
+    request.open('PUT', url('file', [...folder, file.name].join('/')))
+    request.upload.onprogress = event => say(`${words}, ${Math.floor(event.loaded / (event.total || 1) * 100)}%`)
+    request.onloadend = () => {
+      let error = 'It was not sent.'
+      try { error = JSON.parse(request.responseText).error ?? error } catch {}
+      done(request.status === 201 ? '' : `${file.name}: ${error}`)
+    }
+    request.send(file)
+  })
+}
+async function addFiles(files) {
+  const troubles = []
+  for (const [i, file] of files.entries()) troubles.push(await send(file, `Sending ${file.name}${files.length > 1 ? `, ${i + 1} of ${files.length}` : ''}`))
+  await draw()
+  const bad = troubles.filter(Boolean)
+  say(bad.length ? bad.join(' ') : files.length === 1 ? 'The file is there.' : `All ${files.length} files are there.`, bad.length > 0)
+}
+$('add').onclick = () => $('chosen').click()
+$('chosen').onchange = async () => {
+  const files = [...$('chosen').files]
+  $('chosen').value = ''
+  if (files.length) addFiles(files)
+}
+addEventListener('dragover', event => event.preventDefault())
+addEventListener('drop', event => {
+  event.preventDefault()
+  if (shown?.add && event.dataTransfer.files.length) addFiles([...event.dataTransfer.files])
+})
+draw()
+</script>
