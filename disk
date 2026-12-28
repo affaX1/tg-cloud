@@ -8,10 +8,11 @@
   ./disk copy           back up the parts list, update the second copy, test
   ./disk check          test that the accounts still give the files back
   ./disk status
+  ./disk web            open the disk's page in the browser
   ./disk restore FILE   restore the parts list from index-*.bin downloaded from a channel
 """
-import base64, datetime, gzip, hashlib, hmac, json, os, random, re, secrets
-import subprocess, sys, tempfile, time, urllib.request
+import base64, datetime, gzip, hashlib, hmac, http.server, json, os, random, re, secrets
+import subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -24,6 +25,7 @@ RCLONE = str(ROOT / "bin" / "rclone")
 CONF, ENV, SOCK = STATE / "rclone.conf", STATE / "env", STATE / "rc.sock"
 IMAGE, VAULT = STATE / "vault.sparsebundle", STATE / "vault"
 KEEP_DAYS = 30
+WEB_PORT = int(os.environ.get("TGC_WEB_PORT", 8790))
 
 
 def die(text):
@@ -200,7 +202,7 @@ def link():
         print(f"{'Основной' if name == 'a' else 'Вторая копия'}: {title}")
     if len(users) == 1:
         print("Второй копии пока нет: если Telegram закроет этот аккаунт, файлы пропадут.")
-    print("Подключено. Дальше: ./disk open")
+    print("Подключено. Теперь открой диск: ./disk open")
 
 
 # --- the disk
@@ -263,7 +265,8 @@ def open_disk(name="a", *, password=None):
         # A file, not environment variables: rclone names its cache after overridden settings, and a
         # new name on every start would strand files that were not uploaded yet.
         conf = VAULT / "rclone.conf"
-        conf.write_text(CONF.read_text() + f"[disk]\ntype = crypt\nremote = {name}:data\n"
+        # base32768: Teldrive takes names up to 255 characters, and the usual encoding makes Cyrillic names 3 times longer.
+        conf.write_text(CONF.read_text() + f"[disk]\ntype = crypt\nremote = {name}:data\nfilename_encoding = base32768\n"
                         f"password = {obscure(derive(master, 'files').hex())}\n"
                         f"password2 = {obscure(derive(master, 'salt').hex())}\n")
         SOCK.unlink(missing_ok=True)
@@ -290,7 +293,7 @@ def open_disk(name="a", *, password=None):
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch"], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"Открыт: {MOUNT}" + (" (вторая копия, только чтение)" if name == "b" else ""))
-    if not TEST:
+    if not TEST and "TGC_WEB" not in os.environ:
         run("open", MOUNT, check=False)
 
 
@@ -383,7 +386,9 @@ def check():
     for name, text in bad.items():
         print(f"ВНИМАНИЕ. {title[name]}: {text}")
         notify(f"{title[name]}: {text}")
-    if not bad:
+    if not rows:
+        print("Проверять нечего: файлов нет." if len(names) == 1 else "Вторая копия пустая. Сначала сохрани список частей: ./disk copy")
+    elif not bad:
         print(f"Отвечает аккаунтов: {len(names)}. Файлов: {len(rows)}, проверено: {min(5, len(rows))}.")
     return not bad
 
@@ -413,8 +418,182 @@ def restore(file):
     print("Список частей восстановлен. Дальше: ./disk link")
 
 
+# --- the page in the browser
+
+SERVICE_FILE = re.compile(r"(^|/)(\._[^/]*|\.DS_Store)$")  # macOS keeps its own notes in these
+
+
+class Panel:
+    """What the page shows. Slow answers are kept for 30 seconds, one action runs at a time."""
+    ACTIONS = {"open": ["open"], "close": ["close"], "copy": ["copy"], "check": ["check"], "link": ["close", "link"]}
+
+    def __init__(self):
+        self.lock, self.slow, self.slow_at, self.job = threading.Lock(), {}, 0, None
+
+    def do(self, name):
+        with self.lock:
+            if self.job and self.job["running"]:
+                return False
+            self.job = {"id": secrets.token_hex(4), "name": name, "running": True, "ok": None, "text": ""}
+        threading.Thread(target=self.work, args=(self.job, self.ACTIONS[name]), daemon=True).start()
+        return True
+
+    def work(self, job, commands):
+        for command in commands:
+            done = run(sys.executable, Path(__file__).resolve(), command, check=False, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TGC_WEB="1"))
+            if done.returncode:
+                break
+        lines = [line for line in done.stdout.splitlines() if re.match("[А-ЯЁ]", line)]
+        self.slow_at = 0
+        job.update(running=False, ok=done.returncode == 0, text=lines[-1] if lines else "")
+
+    def copies(self):
+        with self.lock:
+            if time.monotonic() - self.slow_at > 30 or not self.slow:
+                try:
+                    titles = sql("SELECT coalesce(username, display_name, '') FROM teldrive.users ORDER BY created_at, user_id;").splitlines()
+                    sizes = [json.loads(rclone("size", "--json", f"{name}:data", capture_output=True, text=True).stdout) for name in accounts()]
+                    index = rclone("lsf", "index-a:", check=False, capture_output=True, text=True).stdout.split()
+                    self.slow = {"server": True, "signedIn": len(titles), "index": max(index)[6:23] if index else None,
+                                 "accounts": [{"title": t, "bytes": s["bytes"]} for t, s in zip(titles, sizes)]}
+                except (subprocess.CalledProcessError, ValueError):
+                    self.slow = {"server": False}
+                self.slow_at = time.monotonic()
+            return self.slow
+
+    def state(self, folder):
+        state = dict(self.copies(), open=os.path.ismount(MOUNT), job=self.job, teldrive=api_url(), mount=str(MOUNT))
+        if state["open"]:
+            state["readOnly"] = bool(os.statvfs(MOUNT).f_flag & os.ST_RDONLY)
+            state["items"] = [
+                {"name": entry.name, "folder": entry.is_dir(), "size": entry.stat().st_size, "time": entry.stat().st_mtime}
+                for entry in os.scandir(folder) if not SERVICE_FILE.search(entry.name)]
+            state["queue"] = {item["name"]: item["tries"] for item in (rc("vfs/queue") or {}).get("queue") or []
+                              if not SERVICE_FILE.search(item["name"])}
+            state["moving"] = {item["name"]: {"bytes": item.get("bytes", 0), "eta": item.get("eta")}
+                               for item in (rc("core/stats") or {}).get("transferring") or []}
+        return state
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    panel, token = Panel(), ""
+
+    def answer(self, code, body=b"", kind="application/json"):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        for name, value in (("Content-Type", kind + "; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
+                            ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                            ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                             "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")):
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_request(self):
+        # The Host check stops other sites that point their own name at this Mac; the token stops everyone else.
+        if self.headers.get("Host") not in (f"127.0.0.1:{WEB_PORT}", f"localhost:{WEB_PORT}"):
+            return self.answer(403)
+        url = urllib.parse.urlsplit(self.path)
+        if self.command == "GET" and url.path == "/":
+            return self.answer(200, (ROOT / "web.html").read_bytes(), "text/html")
+        if not hmac.compare_digest(self.headers.get("X-Token", "").encode(), self.token.encode()):
+            return self.answer(403, {"error": "Открой страницу командой ./disk web"})
+        query = dict(urllib.parse.parse_qsl(url.query))
+        path = (MOUNT / query.get("path", "")).resolve()
+        if path != MOUNT.resolve() and MOUNT.resolve() not in path.parents:
+            return self.answer(400, {"error": "Такого пути на диске нет."})
+        route = (self.command, url.path)
+        if route == ("GET", "/api/state"):
+            return self.answer(200, self.panel.state(path))
+        if route == ("POST", "/api/do") and query.get("action") in Panel.ACTIONS:
+            return self.answer(202 if self.panel.do(query["action"]) else 409, {})
+        if not os.path.ismount(MOUNT):
+            return self.answer(409, {"error": "Диск закрыт."})
+        if route == ("POST", "/api/reveal"):
+            run("open", "-R", path, check=False)
+            return self.answer(200, {})
+        if route == ("PUT", "/api/file"):
+            return self.receive(path)
+        self.answer(404)
+
+    def receive(self, path):
+        left = int(self.headers.get("Content-Length", -1))
+        if left < 0 or path.name.startswith("._"):
+            return self.answer(400, {"error": "Файл не принят."})
+        try:
+            file = open(path, "xb")
+        except FileExistsError:
+            self.close_connection = True
+            return self.answer(409, {"error": f"«{path.name}» здесь уже есть."})
+        try:
+            with file:
+                while left:
+                    block = self.rfile.read(min(left, 2**20))
+                    if not block:
+                        raise ConnectionError("the browser stopped sending")
+                    file.write(block)
+                    left -= len(block)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        self.answer(201, {})
+
+    def do_GET(self):
+        try:
+            self.handle_request()
+        except (BrokenPipeError, ConnectionError):
+            self.close_connection = True
+        except OSError as error:
+            self.close_connection = True
+            self.answer(500, {"error": f"Диск не ответил: {error.strerror}"})
+
+    do_POST = do_PUT = do_GET
+
+    def log_message(self, *args):
+        pass  # paths would show file names
+
+
+def web_token():
+    file = STATE / "web-token"
+    if not file.exists():
+        file.write_text(secrets.token_urlsafe(24))
+    return file.read_text()
+
+
+def serve():
+    Page.token = web_token()
+    http.server.ThreadingHTTPServer(("127.0.0.1", WEB_PORT), Page).serve_forever()
+
+
+def web():
+    if not CONF.exists():
+        die("сначала ./disk init")
+    address = f"http://127.0.0.1:{WEB_PORT}/"
+
+    def alive():
+        try:
+            with urllib.request.urlopen(address, timeout=2) as page:
+                return b"tg-cloud" in page.read(2000)
+        except OSError:
+            return False
+    if not alive():
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_serve"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(40):
+            if alive():
+                break
+            time.sleep(0.25)
+        else:
+            die(f"страница не запустилась, порт {WEB_PORT} занят?")
+    # The key after # stays in the browser and is not sent with the address.
+    print(f"Страница диска: {address}#{web_token()}")
+    if not TEST:
+        run("open", f"{address}#{web_token()}", check=False)
+
+
 COMMANDS = {"init": init, "link": link, "open": open_disk, "close": close, "copy": copy, "check": check,
-            "status": status, "restore": restore, "_watch": watch}
+            "status": status, "restore": restore, "web": web, "_watch": watch, "_serve": serve}
 
 if __name__ == "__main__":
     os.umask(0o077)

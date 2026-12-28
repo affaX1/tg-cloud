@@ -3,13 +3,13 @@
 
 Uses its own state folder, port, mount point and Docker project, and removes them at the end.
 """
-import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 WORK = Path(tempfile.mkdtemp(prefix="tgc-"))
 STATE, MOUNT = WORK / "s", WORK / "m"
-ENV = dict(os.environ, TGC_TEST="1", TGC_STATE=str(STATE), TGC_MOUNT=str(MOUNT), TGC_PORT="8792", TGC_IDLE="99999")
+ENV = dict(os.environ, TGC_TEST="1", TGC_STATE=str(STATE), TGC_MOUNT=str(MOUNT), TGC_PORT="8792", TGC_IDLE="99999", TGC_WEB_PORT="8793")
 SQL_STORED = """SELECT count(*) FROM teldrive.upload_parts p JOIN teldrive.upload_sessions s ON s.id = p.upload_id
                 WHERE s.state = 'open' AND p.state = 'stored' AND s.user_id = 101;"""
 PASSWORD = "correct horse battery"
@@ -97,6 +97,37 @@ def digest(path):
     return value.hexdigest()
 
 
+def page(method, path, host="127.0.0.1:8793", body=None, key=True):
+    headers = {"Host": host, "X-Token": (STATE / "web-token").read_text() if key else "wrong"}
+    request = urllib.request.Request("http://127.0.0.1:8793" + urllib.parse.quote(path, safe="/?=&"), body, headers, method=method)
+    try:
+        with urllib.request.urlopen(request) as answer:
+            return answer.status, answer.read()
+    except urllib.error.HTTPError as error:
+        return error.code, b""
+
+
+def check_page():
+    disk("web")
+    assert page("GET", "/", key=False)[0] == 200              # the page itself holds nothing secret
+    assert page("GET", "/api/state", key=False)[0] == 403
+    assert page("GET", "/api/state", host="evil.example:8793")[0] == 403
+    assert page("GET", "/api/state?path=../s")[0] == 400
+    assert page("PUT", "/api/file?path=../evil.txt", body=b"x")[0] == 400 and not (WORK / "evil.txt").exists()
+    assert page("PUT", "/api/file?path=счёт.txt", body=b"from the page")[0] == 201
+    assert page("PUT", "/api/file?path=счёт.txt", body=b"overwrite")[0] == 409
+    assert (MOUNT / "счёт.txt").read_bytes() == b"from the page"
+    names = {item["name"] for item in json.loads(page("GET", "/api/state")[1])["items"]}
+    assert "счёт.txt" in names and not any(name.startswith("._") for name in names), names
+    stop_page()
+
+
+def stop_page():
+    found = subprocess.run(["lsof", "-tnP", "-iTCP:8793", "-sTCP:LISTEN"], capture_output=True, text=True).stdout
+    for pid in found.split():
+        os.kill(int(pid), signal.SIGTERM)
+
+
 def main():
     recovery = setup()
     assert len(recovery.replace(" ", "")) == 56
@@ -125,6 +156,8 @@ def main():
     subprocess.run(["xattr", "-w", "com.apple.quarantine", "0081;0;Safari;", str(downloaded)], check=True)
     subprocess.run(["cp", str(downloaded), str(MOUNT)], check=True)
     assert (MOUNT / "downloaded.txt").read_bytes() == b"from the web"
+    check_page()
+    (MOUNT / ("я" * 126)).write_bytes(b"long name")           # as long as macOS allows with its ._ file
     want = {"big.bin": write_big("big.bin")}
     time.sleep(5)
     wait_uploaded()
@@ -186,6 +219,7 @@ def main():
     disk("open", text=PASSWORD + "\n")
     assert {name: digest(MOUNT / name) for name in want} == want
     assert (MOUNT / "docs" / SECRET_NAME).read_bytes() == SECRET_TEXT
+    assert (MOUNT / ("я" * 126)).read_bytes() == b"long name"
     disk("close")
 
     # The main channel is gone: the check says so and the second copy still opens.
@@ -211,6 +245,7 @@ if __name__ == "__main__":
         if "--keep" in sys.argv:
             print("kept:", WORK)
         else:
+            stop_page()
             subprocess.run([str(ROOT / "disk"), "close"], env=ENV, capture_output=True)
             if (STATE / "env").exists():
                 subprocess.run([*COMPOSE, "down", "-v"], capture_output=True)
