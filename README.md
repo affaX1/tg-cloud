@@ -39,7 +39,7 @@ Any assistant that can run commands on your Mac can do the installation. Give it
 Install https://github.com/affaX1/tg-cloud on this Mac. First read AGENTS.md in that repository and follow it step by step. I have never done this before: do everything you can yourself and tell me simply what I have to do. Do not ask me for passwords, keys or codes in the chat.
 ```
 
-You type the passwords and keys yourself, in macOS windows. The assistant does not need to see them.
+You type the passwords and keys yourself, into small macOS windows. The assistant does not need to see them.
 
 ## Setup by hand
 
@@ -49,7 +49,7 @@ git clone https://github.com/affaX1/tg-cloud.git ~/tg-cloud && cd ~/tg-cloud
 ./disk init
 ```
 
-Windows ask for the `api_id`, the `api_hash` and a password for the disk, and show a key to write down on paper. After that the disk's page opens. Press Sign In there and scan the code with Telegram on your phone: Settings, Devices, Link Desktop Device. The password of two-step verification, if you have one, is typed in a macOS window. Then the disk appears.
+Small macOS windows ask for the `api_id`, the `api_hash` and a password for the disk, and show a key to write down on paper. After that the disk's page opens. Press Sign In there and scan the code with Telegram on your phone: Settings, Devices, Link Desktop Device. The password of two-step verification, if you have one, is typed in a macOS window. Then the disk appears.
 
 To add the second account, press Add next to Second copy in Settings and scan the code with that account. The first account stays the main one. With one account there is no second copy.
 

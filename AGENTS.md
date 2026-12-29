@@ -38,7 +38,7 @@ cd ~/tg-cloud/engine && go build -trimpath -ldflags "-s -w" -o ../bin/tgdisk .
 cd ~/tg-cloud && ./disk status
 ```
 
-The first build downloads its parts and takes a few minutes, so allow at least ten. Right result: `Disk: locked`.
+The first build downloads its parts and takes a few minutes, so allow at least ten. Right result: `Disk: locked`. If it says `unlocked`, this Mac already has a disk from another copy of the program. Stop, change nothing and tell the person: one Mac runs one copy.
 
 ### 3. The person gets their own Telegram app numbers
 
@@ -52,7 +52,7 @@ If the site only says "ERROR", turning off the VPN and the ad blocker or trying 
 
 Tell the person first:
 
-> Four windows will appear, one after another. 1: the `api_id`. 2: the `api_hash`. 3: a new password for the disk, at least 12 characters, and the same once more. 4: a long key. Write it on paper before you go on. If you lose both the password and the paper, nobody can bring the files back.
+> Small macOS windows will appear, one after another. Step 1: the `api_id`. Step 2: the `api_hash`. Step 3: a new password for the disk, at least 12 characters, then the same password again. Step 4: a long key. Write it on paper, then type its last 4 characters. If you lose both the password and the paper, nobody can bring the files back.
 
 ```bash
 cd ~/tg-cloud && ./disk init > /dev/null
@@ -108,7 +108,7 @@ Ask the person to close the files they have open on the disk: `./disk close` doe
 ```bash
 cd ~/tg-cloud && ./disk close && git pull
 cd engine && go build -trimpath -ldflags "-s -w" -o ../bin/tgdisk .
-pkill -f "disk _serve"; cd .. && ./disk web > /dev/null
+pkill -f "$HOME/tg-cloud/disk _serve"; cd .. && ./disk web > /dev/null
 ```
 
 What was not uploaded yet stays encrypted on the Mac and goes up after the next Unlock.
@@ -121,6 +121,7 @@ What was not uploaded yet stays encrypted on the Mac and goes up after the next 
 | `web.html`, `link.html` | The disk's page and the page behind a link. No build step, nothing loaded from other sites |
 | `engine/telegram/` | The Telegram storage for rclone: `account.go` connection and parts, `index.go` list of parts, `save.go` its copy in the channel, `rc.go` commands for `disk` |
 | `engine/faketelegram/` | Plays Telegram on this Mac for the tests |
+| `engine/test.py`, `test.py` | The tests: the engine alone (20 seconds), and the whole program (a few minutes) |
 
 Test without a Telegram account. The tests use their own folder and do not touch a real disk:
 
