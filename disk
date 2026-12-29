@@ -829,6 +829,7 @@ class Panel:
 
 class Page(http.server.BaseHTTPRequestHandler):
     arriving = {}  # new files on their way in, by name
+    checking = False  # an account has just signed in, its files are being looked at
     panel, tunnel, signing, token, file_key = Panel(), Tunnel(), threading.Lock(), "", secrets.token_urlsafe(24)
     server_version, sys_version = "disk", ""
 
@@ -892,14 +893,20 @@ class Page(http.server.BaseHTTPRequestHandler):
     def signin(self, query):
         """Asked again and again while the code is on the page."""
         name = "b" if query.get("account") == "b" else "a"
-        with self.signing:
+        while not self.signing.acquire(timeout=0.3):
+            if Page.checking:  # for another tab, or for this one before it was reloaded
+                return {"checking": True}
+        try:
             found = demand("telegram/signin", name)
             if found["signedIn"]:
-                try:
-                    signed_in(name)
-                except SystemExit as error:  # the disk did not start: the page has to say so
-                    raise Refused(errno.EIO, str(error).removeprefix("Error: ").splitlines()[0].rstrip(".:")) from error
+                Page.checking = True
+                signed_in(name)
             return found
+        except SystemExit as error:  # the disk did not start: the page has to say so
+            raise Refused(errno.EIO, str(error).removeprefix("Error: ").splitlines()[0].rstrip(".:")) from error
+        finally:
+            Page.checking = False
+            self.signing.release()
 
     def password(self, query):
         """Typed in a macOS window: the page never sees it."""

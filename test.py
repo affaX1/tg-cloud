@@ -4,7 +4,7 @@
 Uses its own state folder, port and mount point, and removes them at the end. Needs Go. The engine itself: engine/test.py
 ./test.py upgrade: only the move from the version with Teldrive.
 """
-import hashlib, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, hashlib, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -537,7 +537,11 @@ def upgrade():
     telegram("/do", channel=broken["c"], **{"break": broken["m"]}, all=1)
     assert sign_in("first") == 500 and not os.path.ismount(MOUNT)
     telegram("/do", channel=broken["c"], **{"break": broken["m"]}, all=1)
-    assert sign_in("first") == 200
+    disk("web")
+    with concurrent.futures.ThreadPoolExecutor(2) as tabs:       # the one that comes second is told to wait, not asked for a code again
+        answers = [json.loads(raw) for _, raw in tabs.map(lambda _: page("POST", "/api/signin?account=a"), range(2))]
+    assert {"checking": True} in answers and any(answer.get("signedIn") for answer in answers), answers
+    stop_page()
     assert {name: (MOUNT / name).read_bytes() for name in want} == want
     assert telegram("/state")["sent"] - sent < 1_000_000
     disk("close")

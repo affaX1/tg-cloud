@@ -1060,6 +1060,7 @@ async function signIn(account) {
   const mine = entering = {}
   $('enterTitle').textContent = account === 'a' ? 'Sign in to Telegram' : 'Add a second account'
   const wait = 'Asking Telegram for a code…'
+  const checking = () => { $('enterText').textContent = 'Signed in. Getting the list of your files from Telegram and checking them, this can take a few minutes…'; $('enterCode').hidden = $('enterPassword').hidden = true; $('enterNote').textContent = '' }
   $('enterText').textContent = wait
   $('enterNote').textContent = ''
   $('enterCode').hidden = $('enterPassword').hidden = true
@@ -1067,11 +1068,12 @@ async function signIn(account) {
   if (!$('enter').open) $('enter').showModal()
   while (entering === mine) {
     const slow = setTimeout(() => {
-      if (entering === mine && $('enterText').textContent !== wait) { $('enterText').textContent = 'Signed in. Getting the list of your files from Telegram and checking them, this can take a few minutes…'; $('enterCode').hidden = $('enterPassword').hidden = true; $('enterNote').textContent = '' }
+      if (entering === mine && $('enterText').textContent !== wait) checking()
     }, 2500)
     try {
-      const { signedIn, password, hint, trouble, qr } = await api('POST', 'signin', { account })
+      const { signedIn, checking: busy, password, hint, trouble, qr } = await api('POST', 'signin', { account })
       if (entering !== mine) return
+      if (busy) { checking(); continue }
       if (signedIn) { $('enter').close(); say('Signed in.'); return refresh(true) }
       $('enterText').textContent = password ? `This account has a password.${hint ? ` Its hint: ${hint}.` : ''} It is typed in a macOS window, this page does not see it.`
         : qr ? 'On your phone open Telegram, then Settings, Devices, Link Desktop Device. Point it at this code.' : wait
