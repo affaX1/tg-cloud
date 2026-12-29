@@ -1081,12 +1081,12 @@ async function signIn(account) {
       $('enterPassword').hidden = !password
     } catch (error) {
       if (entering !== mine) return
+      if (!error.status) continue // the browser gives up after five minutes, the check goes on
       $('enterNote').textContent = capital(error.message)
       $('enterCode').hidden = $('enterPassword').hidden = true
       $('enterText').textContent = 'That did not work.'
       return
-    } finally { clearTimeout(slow) }
-    await new Promise(done => setTimeout(done, 1500))
+    } finally { clearTimeout(slow); await new Promise(done => setTimeout(done, 1500)) }
   }
 }
 $('enter').onclose = () => { entering = null }
