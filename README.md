@@ -26,13 +26,25 @@ It is one small program with no server and no database behind it. The engine in 
 
 ## What you need
 
-- A Mac, Python 3.9 or newer, and [Go](https://go.dev/dl/) 1.26 or newer to build the engine
+- A Mac with macOS 12 or newer (tested on macOS 27 with Apple silicon). There is no version for Windows, Linux or phones
+- Python 3.9 or newer, git, and [Go](https://go.dev/dl/) 1.26 or newer to build the engine
 - One or two Telegram accounts on different phone numbers, each with two-step verification turned on
 - Your own `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org) (API development tools)
 
-## Setup
+## Setup with an AI assistant
+
+Any assistant that can run commands on your Mac can do the installation. Give it this:
+
+```text
+Install https://github.com/affaX1/tg-cloud on this Mac. First read AGENTS.md in that repository and follow it step by step. I have never done this before: do everything you can yourself and tell me simply what I have to do. Do not ask me for passwords, keys or codes in the chat.
+```
+
+You type the passwords and keys yourself, in macOS windows. The assistant does not need to see them.
+
+## Setup by hand
 
 ```bash
+git clone https://github.com/affaX1/tg-cloud.git ~/tg-cloud && cd ~/tg-cloud
 (cd engine && go build -trimpath -ldflags "-s -w" -o ../bin/tgdisk .)
 ./disk init
 ```
